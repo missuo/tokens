@@ -101,3 +101,66 @@ async fn trae_cli_rollouts_are_counted_under_their_own_client() {
             .expect("uncached codex parse");
     assert!(codex.is_empty());
 }
+
+const LEGACY_COCO_TRACES: &[&str] = &[
+    r#"{"traceID":"trace-e2e","spanID":"eino-1","operationName":"GPT-5.4","references":[{"refType":"CHILD_OF","traceID":"trace-e2e","spanID":"real-1"}],"startTime":1778847748052000,"duration":2500000,"tags":[{"key":"span.category","type":"string","value":"model.stream.eino"},{"key":"model.name","type":"string","value":"GPT-5.4"},{"key":"usage.input_tokens","type":"int64","value":1000},{"key":"usage.output_tokens","type":"int64","value":120},{"key":"usage.cache_read_tokens","type":"int64","value":600},{"key":"usage.reasoning_tokens","type":"int64","value":20},{"key":"usage.total_tokens","type":"int64","value":1120}]}"#,
+    r#"{"traceID":"trace-e2e","spanID":"real-1","operationName":"GPT-5.4","references":[{"refType":"CHILD_OF","traceID":"trace-e2e","spanID":"call-1"}],"startTime":1778847748051000,"duration":2501000,"tags":[{"key":"span.category","type":"string","value":"model.real_call"},{"key":"agent.name","type":"string","value":"TraeCli"},{"key":"model.name","type":"string","value":"GPT-5.4"},{"key":"usage.input_tokens","type":"int64","value":1000},{"key":"usage.output_tokens","type":"int64","value":120},{"key":"usage.cache_read_tokens","type":"int64","value":600},{"key":"usage.reasoning_tokens","type":"int64","value":0},{"key":"usage.total_tokens","type":"int64","value":1120}]}"#,
+    r#"{"traceID":"trace-e2e","spanID":"call-1","operationName":"GPT-5.4","references":[{"refType":"CHILD_OF","traceID":"trace-e2e","spanID":"prompt-1"}],"startTime":1778847748050000,"duration":2502000,"tags":[{"key":"span.category","type":"string","value":"model.call"},{"key":"agent.name","type":"string","value":"TraeCli"},{"key":"model.name","type":"string","value":"GPT-5.4"},{"key":"usage.input_tokens","type":"int64","value":1000},{"key":"usage.output_tokens","type":"int64","value":120},{"key":"usage.cache_read_tokens","type":"int64","value":600},{"key":"usage.reasoning_tokens","type":"int64","value":0},{"key":"usage.total_tokens","type":"int64","value":1120}]}"#,
+    r#"{"traceID":"trace-e2e","spanID":"prompt-1","operationName":"user.prompt","references":[],"startTime":1778847748000000,"duration":2600000,"tags":[{"key":"span.category","type":"string","value":"user.prompt"}]}"#,
+];
+
+#[tokio::test]
+async fn legacy_coco_traces_are_discovered_and_counted_under_trae_cli() {
+    let home = common::temp_home();
+    let legacy_session = home.path().join(".cache/coco/sessions/sess-legacy-01");
+    write_jsonl(&legacy_session.join("traces.jsonl"), LEGACY_COCO_TRACES);
+    std::fs::write(
+        legacy_session.join("session.json"),
+        r#"{"id":"sess-legacy-01","metadata":{"cwd":"/home/user/code/legacy"}}"#,
+    )
+    .unwrap();
+    // Sibling `events.jsonl` holds the same turn and must not be scanned.
+    write_jsonl(
+        &legacy_session.join("events.jsonl"),
+        &[
+            r#"{"session_id":"sess-legacy-01","message":{"response_meta":{"usage":{"prompt_tokens":1000,"completion_tokens":120}}}}"#,
+        ],
+    );
+    // Mix with a TRAE CLI 2.0 rollout in the same home directory.
+    write_jsonl(
+        &home.path().join(
+            ".trae/cli/sessions/2026/08/01/rollout-2026-08-01T18-07-04-019fbcca-9fd4-7d20-83dc-0762b2f839b3.jsonl",
+        ),
+        TOKEN_COUNT_ROLLOUT,
+    );
+
+    let scan = scan_all_clients_with_scanner_settings(
+        home.path().to_str().unwrap(),
+        &["trae-cli".to_string()],
+        false,
+        &ScannerSettings::default(),
+    );
+    assert_eq!(scan.get(ClientId::TraeCli).len(), 2);
+
+    let messages =
+        parse_local_unified_messages_with_pricing_uncached(options(home.path(), "trae-cli"), None)
+            .await
+            .expect("uncached local parse");
+    assert_eq!(messages.len(), 2);
+    assert!(messages.iter().all(|message| message.client == "trae-cli"));
+    assert_eq!(total_tokens(&messages), 4380 + 1120);
+
+    let legacy_msg = messages
+        .iter()
+        .find(|message| message.session_id == "sess-legacy-01")
+        .expect("legacy trace message should be present");
+    assert_eq!(legacy_msg.tokens.input, 400);
+    assert_eq!(legacy_msg.tokens.cache_read, 600);
+    assert_eq!(legacy_msg.tokens.output, 100);
+    assert_eq!(legacy_msg.tokens.reasoning, 20);
+    assert_eq!(
+        legacy_msg.workspace_key.as_deref(),
+        Some("/home/user/code/legacy")
+    );
+    assert!(legacy_msg.is_turn_start);
+}
