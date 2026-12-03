@@ -709,6 +709,11 @@ pub fn scan_directory(root: &str, pattern: &str) -> Vec<PathBuf> {
                 "updates.jsonl" => file_name == "updates.jsonl",
                 "unified.jsonl" => file_name == "unified.jsonl",
                 "events.jsonl" => file_name == "events.jsonl",
+                // Legacy TRAE CLI (v1 / CoCo) Jaeger span logs under
+                // `<user-cache>/coco/sessions/<uuid>/traces.jsonl`. Match the
+                // filename directly so sibling `events.jsonl` transcripts are
+                // never scanned twice.
+                "traces.jsonl" => file_name == "traces.jsonl",
                 "ui_messages.json" => file_name == "ui_messages.json",
                 "cline-cli-messages" => file_name.ends_with(".messages.json"),
                 "session-usage.json" => file_name == "session-usage.json",
@@ -892,6 +897,53 @@ pub fn amp_sync_cache_root(home_dir: &str, use_env_roots: bool) -> PathBuf {
         Path::new(&PathRoot::Config.resolve_with_env_strategy(home_dir, use_env_roots)),
         "amp-cache/threads",
     )
+}
+
+/// Cache-dir session roots written by legacy TRAE CLI (v1 / CoCo).
+///
+/// Built in Go, legacy TRAE CLI resolves its cache root via `os.UserCacheDir()`:
+/// - macOS: `~/Library/Caches/coco/sessions/<uuid>/traces.jsonl`
+/// - Linux: `${XDG_CACHE_HOME:-~/.cache}/coco/sessions/<uuid>/traces.jsonl`
+/// - Windows: `%LOCALAPPDATA%\coco\sessions\<uuid>\traces.jsonl`
+fn legacy_trae_cli_cache_session_roots(home_dir: &str, use_env_roots: bool) -> Vec<PathBuf> {
+    let mut roots = vec![
+        PathBuf::from(join_native(home_dir, ".cache/coco/sessions")),
+        PathBuf::from(join_native(home_dir, "Library/Caches/coco/sessions")),
+        PathBuf::from(join_native(home_dir, "AppData/Local/coco/sessions")),
+    ];
+
+    if use_env_roots {
+        if let Some(env_root) = legacy_trae_cli_env_cache_session_root(home_dir) {
+            roots.push(env_root);
+        }
+    }
+
+    roots
+}
+
+fn legacy_trae_cli_env_cache_session_root(home_dir: &str) -> Option<PathBuf> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = home_dir;
+        let xdg_cache_home = std::env::var("XDG_CACHE_HOME").ok()?;
+        let xdg_cache_home = xdg_cache_home.trim();
+        (!xdg_cache_home.is_empty())
+            .then(|| PathBuf::from(join_native(xdg_cache_home, "coco/sessions")))
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if crate::clients::app_data_follows_home(home_dir) {
+            return None;
+        }
+        dirs::cache_dir().map(|dir| dir.join("coco").join("sessions"))
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = home_dir;
+        None
+    }
 }
 
 pub fn built_in_extra_scan_paths_for(
@@ -2249,6 +2301,22 @@ fn scan_all_clients_with_env_strategy_inner(
 
     for (client_id, path) in built_in_extra_scan_paths_for(home_dir, &enabled, use_env_roots) {
         push_unique_scan_task(&mut tasks, &mut seen_scan_roots, client_id, path);
+    }
+
+    if enabled.contains(&ClientId::TraeCli) {
+        // Legacy TRAE CLI (v1 / CoCo) writes Jaeger span logs to
+        // `<os.UserCacheDir()>/coco/sessions/<uuid>/traces.jsonl` alongside a
+        // sibling `events.jsonl` that records the same turns. Restrict the
+        // pattern to `traces.jsonl` so `events.jsonl` is never scanned.
+        for root in legacy_trae_cli_cache_session_roots(home_dir, use_env_roots) {
+            push_unique_scan_task_with_pattern(
+                &mut tasks,
+                &mut seen_scan_roots,
+                ClientId::TraeCli,
+                root,
+                "traces.jsonl",
+            );
+        }
     }
 
     if enabled.contains(&ClientId::Qoder) {
@@ -7307,9 +7375,10 @@ mod tests {
         // TRAE CLI 2.0 writes Codex rollouts under `<TRAE_HOME>/cli`, dated
         // `sessions/` plus the flat `archived_sessions/`; `TRAECLI_HOME` moves
         // that `cli` directory. `history.jsonl` beside them holds prompts only.
-        let mut env = EnvGuard::capture(&["TRAE_HOME", "TRAECLI_HOME"]);
+        let mut env = EnvGuard::capture(&["TRAE_HOME", "TRAECLI_HOME", "XDG_CACHE_HOME"]);
         env.remove("TRAE_HOME");
         env.remove("TRAECLI_HOME");
+        env.remove("XDG_CACHE_HOME");
 
         let dir = TempDir::new().unwrap();
         let home = dir.path();
@@ -7351,6 +7420,79 @@ mod tests {
                 "rollout-moved.jsonl"
             ]
         );
+    }
+
+    #[test]
+    #[serial]
+    fn test_scan_all_clients_trae_cli_legacy_coco_traces() {
+        let mut env = EnvGuard::capture(&["TRAE_HOME", "TRAECLI_HOME", "XDG_CACHE_HOME"]);
+        env.remove("TRAE_HOME");
+        env.remove("TRAECLI_HOME");
+        env.remove("XDG_CACHE_HOME");
+
+        let dir = TempDir::new().unwrap();
+        let home = dir.path();
+
+        let mac_session = home.join("Library/Caches/coco/sessions/sess-mac");
+        let linux_session = home.join(".cache/coco/sessions/sess-linux");
+        let win_session = home.join("AppData/Local/coco/sessions/sess-win");
+        for session in [&mac_session, &linux_session, &win_session] {
+            fs::create_dir_all(session).unwrap();
+            File::create(session.join("traces.jsonl")).unwrap();
+            // Sibling files in the same session directory must not be scanned.
+            File::create(session.join("events.jsonl")).unwrap();
+            File::create(session.join("session.json")).unwrap();
+            File::create(session.join("session.log")).unwrap();
+        }
+
+        let result = scan_without_extra_dirs(home.to_str().unwrap(), &["trae-cli".to_string()]);
+        let mut parent_dirs: Vec<String> = result
+            .get(ClientId::TraeCli)
+            .iter()
+            .map(|path| {
+                assert_eq!(
+                    path.file_name().and_then(|name| name.to_str()),
+                    Some("traces.jsonl")
+                );
+                path.parent()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        parent_dirs.sort();
+        assert_eq!(parent_dirs, vec!["sess-linux", "sess-mac", "sess-win"]);
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let xdg_root = dir.path().join("custom-xdg-cache");
+            let xdg_session = xdg_root.join("coco/sessions/sess-xdg");
+            fs::create_dir_all(&xdg_session).unwrap();
+            File::create(xdg_session.join("traces.jsonl")).unwrap();
+            File::create(xdg_session.join("events.jsonl")).unwrap();
+            env.set("XDG_CACHE_HOME", &xdg_root);
+
+            let result = scan_without_extra_dirs(home.to_str().unwrap(), &["trae-cli".to_string()]);
+            let mut parent_dirs: Vec<String> = result
+                .get(ClientId::TraeCli)
+                .iter()
+                .map(|path| {
+                    path.parent()
+                        .unwrap()
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect();
+            parent_dirs.sort();
+            assert_eq!(
+                parent_dirs,
+                vec!["sess-linux", "sess-mac", "sess-win", "sess-xdg"]
+            );
+        }
     }
 
     #[test]

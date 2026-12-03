@@ -170,7 +170,7 @@ written sessions, it is counted.
 | Kiro | `~/.kiro/sessions/cli/`, `~/.local/share/kiro-cli/data.sqlite3` |
 | [Warp](https://www.warp.dev/) / Oz | `tokens warp sync` → `~/.config/tokens/warp-cache/usage.json` |
 | [Trae](https://www.trae.ai/) | `tokens trae sync` → `~/.config/tokens/trae-cache/sessions/` (international account usage API). The Trae / Trae CN desktop apps keep chat in an encrypted `ModularData/ai-agent/database.db` and write no readable token counts |
-| [TRAE CLI](https://docs.trae.cn/cli_get-started-with-trae-cli) 2.0 | `~/.trae/cli/sessions/` and `~/.trae/cli/archived_sessions/` (override with `TRAE_HOME` / `TRAECLI_HOME`) |
+| [TRAE CLI](https://docs.trae.cn/cli_get-started-with-trae-cli) | 2.0: `~/.trae/cli/sessions/` and `~/.trae/cli/archived_sessions/` (override with `TRAE_HOME` / `TRAECLI_HOME`); legacy v1 (CoCo): `~/Library/Caches/coco/sessions/`, `~/.cache/coco/sessions/`, `%LOCALAPPDATA%\coco\sessions\` (`traces.jsonl`) |
 | [Antigravity](https://antigravity.google/) | `~/.gemini/antigravity/conversations/*.db`, `~/.gemini/antigravity-insiders/conversations/*.db` (current builds); older builds via `tokens antigravity sync` → `~/.config/tokens/antigravity-cache/sessions/` |
 | [OpenClaw](https://openclaw.ai/) | `~/.openclaw/agents/` |
 | [Codebuff](https://codebuff.com/) | `~/.config/manicode/` |
