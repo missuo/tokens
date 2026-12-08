@@ -33,7 +33,6 @@ dirs = { workspace = true }
 reqwest = { workspace = true }
 rusqlite = { workspace = true }
 fs2 = { workspace = true }
-futures = { workspace = true }
 hostname = "0.4"
 uuid = { version = "1.0", features = ["v4"] }
 rpassword = "7.0"

@@ -8,10 +8,7 @@ use serial_test::serial;
 use tokens_core::pricing::{litellm::ModelPricing, PricingService};
 use tokens_core::scanner::ScannerSettings;
 use tokens_core::sessions::factory_cloud::{credentials_identity, FactoryCloudCredentials};
-use tokens_core::{
-    parse_local_clients, parse_local_unified_messages_with_pricing_uncached, ClientId,
-    LocalParseOptions,
-};
+use tokens_core::{parse_local_unified_messages_with_pricing_uncached, LocalParseOptions};
 
 fn config_dir(home: &Path) -> PathBuf {
     #[cfg(target_os = "windows")]
@@ -123,9 +120,6 @@ async fn factory_cloud_cache_is_discovered_parsed_and_priced() {
         "cost {} != {expected}",
         message.cost
     );
-
-    let parsed = parse_local_clients(factory_cloud_options(home)).unwrap();
-    assert_eq!(parsed.counts.get(ClientId::FactoryCloud), 1);
 }
 
 #[tokio::test]

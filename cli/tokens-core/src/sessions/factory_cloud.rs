@@ -222,8 +222,9 @@ fn usage_cache_identities(path: &Path) -> UsageCacheIdentities {
         .unwrap_or_default()
 }
 
-pub fn usage_cache_identity(path: &Path) -> Option<String> {
-    usage_cache_identities(path).identity
+pub fn usage_cache_identities_pair(path: &Path) -> (Option<String>, Option<String>) {
+    let identities = usage_cache_identities(path);
+    (identities.identity, identities.subscription_identity)
 }
 
 pub fn cache_identity_is_eligible(
@@ -305,51 +306,6 @@ pub fn usage_cache_is_eligible(path: &Path) -> bool {
         return subscription_admitted;
     }
     subscription_admitted || analytics_rows_admitted(cache_dir, identities.identity.as_deref())
-}
-
-pub fn report_scope_identity(path: &Path) -> String {
-    let active = path
-        .parent()
-        .and_then(load_credentials)
-        .map(|(credentials, _)| credentials_identity(&credentials));
-    let identities = usage_cache_identities(path);
-    let cached = identities.identity;
-    let mut scope = match active {
-        Some(active) if cached.as_deref() == Some(active.as_str()) => {
-            format!("active:{active}:eligible")
-        }
-        Some(active) => format!("active:{active}:ineligible"),
-        None => match cached.as_deref() {
-            Some(cached) => {
-                let digest = Sha256::digest(cached.as_bytes());
-                format!(
-                    "retained:{:02x}{:02x}{:02x}{:02x}",
-                    digest[0], digest[1], digest[2], digest[3]
-                )
-            }
-            None => "retained:unscoped".to_string(),
-        },
-    };
-    // When the cache carries session-scoped subscription rows, which rows the
-    // parser admits depends on the active session rather than the file
-    // identity alone. Folding the sidecar into the scope forces a TUI cache
-    // miss after the user signs out, signs in, or switches organization —
-    // even before the next sync rewrites the cache.
-    let provenance = subscription_provenance(
-        cached.as_deref(),
-        identities.subscription_identity.as_deref(),
-    );
-    if provenance.is_some() {
-        if let Some(cache_dir) = path.parent() {
-            let session = active_identity_sidecar(cache_dir).unwrap_or_default();
-            let digest = Sha256::digest(session.as_bytes());
-            scope.push_str(&format!(
-                ":sess:{:02x}{:02x}{:02x}{:02x}",
-                digest[0], digest[1], digest[2], digest[3]
-            ));
-        }
-    }
-    scope
 }
 
 pub fn parse_factory_cloud_file(path: &Path) -> Vec<UnifiedMessage> {
@@ -562,43 +518,6 @@ mod tests {
         assert!(parse_factory_cloud_file(&path).is_empty(), "no sidecar");
         std::fs::write(dir.path().join("active-identity"), "").unwrap();
         assert!(parse_factory_cloud_file(&path).is_empty(), "empty sidecar");
-    }
-
-    #[test]
-    fn report_scope_identity_tracks_the_sidecar_for_session_scoped_caches() {
-        // The TUI cache key must change when the active session changes even
-        // before a sync rewrites the cache, or rows fetched under another
-        // session would keep displaying.
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("usage.json");
-        std::fs::write(
-            &path,
-            r#"{"identity":"user:user-a:org:org-1","items":[],"subscriptionItems":[]}"#,
-        )
-        .unwrap();
-        let no_sidecar = report_scope_identity(&path);
-        std::fs::write(dir.path().join("active-identity"), "user:user-a:org:org-1").unwrap();
-        let session_a = report_scope_identity(&path);
-        std::fs::write(dir.path().join("active-identity"), "user:user-b:org:org-1").unwrap();
-        let session_b = report_scope_identity(&path);
-        assert_ne!(no_sidecar, session_a);
-        assert_ne!(session_a, session_b);
-        // An absent sidecar and an empty one are the same session state
-        // (signed out), so they hash identically.
-        std::fs::write(dir.path().join("active-identity"), "").unwrap();
-        assert_eq!(report_scope_identity(&path), no_sidecar);
-    }
-
-    #[test]
-    fn report_scope_identity_ignores_the_sidecar_without_session_rows() {
-        // Caches whose rows are all analytics-scoped never depend on the
-        // session, so the sidecar must not churn their TUI cache key either.
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("usage.json");
-        std::fs::write(&path, r#"{"identity":"0123456789abcdef","items":[]}"#).unwrap();
-        let before = report_scope_identity(&path);
-        std::fs::write(dir.path().join("active-identity"), "user:user-a:org:org-1").unwrap();
-        assert_eq!(report_scope_identity(&path), before);
     }
 
     #[test]

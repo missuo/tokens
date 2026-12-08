@@ -243,7 +243,7 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
 /**
  * Every client the CLI scans, in display order.
  *
- * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 58 entries,
+ * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 59 entries,
  * excluding the two filter-only aliases (`synthetic`, `9router`) that have no
  * scan path of their own. Kept as an explicit list rather than derived from
  * SOURCE_DISPLAY_NAMES, which also carries those aliases and legacy keys.

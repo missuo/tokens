@@ -323,6 +323,12 @@ fn recovery_path(blob_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
+fn temp_blob_path(blob_path: &Path) -> PathBuf {
+    let mut os = blob_path.as_os_str().to_os_string();
+    os.push(".tokens-tmp");
+    PathBuf::from(os)
+}
+
 /// Pick the freshest session out of every decryptable candidate. Stale
 /// leftover copies (from older installs, other backends or outdated recovery
 /// files) lose to whichever copy Droid actually keeps up to date: strictly
@@ -467,7 +473,7 @@ fn write_back(auth: &AuthV2, new_access: &str, new_refresh: &str) -> Result<bool
         return Ok(false);
     }
 
-    let tmp_path = auth.blob_path.with_extension("tokens-tmp");
+    let tmp_path = temp_blob_path(&auth.blob_path);
     if let Err(err) = write_blob_atomic(&auth.blob_path, &tmp_path, &encoded) {
         write_recovery_blob(&auth.blob_path, &encoded);
         return Err(err);
@@ -825,14 +831,14 @@ mod tests {
 
     #[test]
     fn load_auth_v2_reads_file_backend() {
-        let dir = std::env::temp_dir().join(format!("tokens-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::TempDir::new().unwrap();
+        let dir = temp.path();
         let key = test_key();
         let token = fake_jwt(2_000_000_000, "user_abc", "org_xyz", "client_123");
-        write_backend(&dir, AuthBackend::File, &key, &token, "rt");
+        write_backend(dir, AuthBackend::File, &key, &token, "rt");
         std::fs::write(dir.join("auth.v2.key"), B64.encode(key)).unwrap();
 
-        let auth = load_auth_v2(&dir).expect("loads");
+        let auth = load_auth_v2(dir).expect("loads");
         assert_eq!(auth.backend, AuthBackend::File);
         assert_eq!(auth.access_token, token);
         assert_eq!(auth.refresh_token.as_deref(), Some("rt"));
@@ -840,45 +846,43 @@ mod tests {
         // active_organization_id wins over the JWT org_id claim.
         assert_eq!(auth.organization_id.as_deref(), Some("ext-org-123"));
         assert_eq!(auth.expires_at, Some(2_000_000_000));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn load_auth_v2_prefers_fresher_expiry() {
-        let dir = std::env::temp_dir().join(format!("tokens-test-fresh-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::TempDir::new().unwrap();
+        let dir = temp.path();
         let key = test_key();
         let stale = fake_jwt(1_000_000_000, "user_abc", "org", "client");
         let fresh = fake_jwt(2_000_000_000, "user_abc", "org", "client");
         // file backend: stale token; keychain blob written with file key material
         // so the test does not depend on a real keychain.
-        write_backend(&dir, AuthBackend::File, &key, &stale, "rt-old");
-        write_backend(&dir, AuthBackend::LoginKeychain, &key, &fresh, "rt-new");
+        write_backend(dir, AuthBackend::File, &key, &stale, "rt-old");
+        write_backend(dir, AuthBackend::LoginKeychain, &key, &fresh, "rt-new");
         std::fs::write(dir.join("auth.v2.key"), B64.encode(key)).unwrap();
 
         // On macOS the keychain lookup fails in tests, so only the file blob is
         // decryptable there. Either way loading must not error, and when the
         // keychain copy is readable the fresher token wins.
-        if let Some(auth) = load_auth_v2(&dir) {
+        if let Some(auth) = load_auth_v2(dir) {
             assert!(auth.expires_at.unwrap_or(0) >= 1_000_000_000);
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn write_back_rotates_tokens_and_preserves_fields() {
-        let dir = std::env::temp_dir().join(format!("tokens-test-wb-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::TempDir::new().unwrap();
+        let dir = temp.path();
         let key = test_key();
         let old = fake_jwt(1_000_000_000, "user_abc", "org", "client");
-        write_backend(&dir, AuthBackend::File, &key, &old, "rt-old");
+        write_backend(dir, AuthBackend::File, &key, &old, "rt-old");
         std::fs::write(dir.join("auth.v2.key"), B64.encode(key)).unwrap();
-        let auth = load_auth_v2(&dir).expect("loads");
+        let auth = load_auth_v2(dir).expect("loads");
 
         let new = fake_jwt(2_000_000_000, "user_abc", "org", "client");
         write_back(&auth, &new, "rt-new").expect("write back");
 
-        let reread = load_auth_v2(&dir).expect("re-reads");
+        let reread = load_auth_v2(dir).expect("re-reads");
         assert_eq!(reread.access_token, new);
         assert_eq!(reread.refresh_token.as_deref(), Some("rt-new"));
         // Unrelated fields survive the rotation untouched.
@@ -897,7 +901,6 @@ mod tests {
                 .and_then(Value::as_bool),
             Some(false)
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -905,13 +908,13 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let dir = std::env::temp_dir().join(format!("tokens-test-perm-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let temp = tempfile::TempDir::new().unwrap();
+            let dir = temp.path();
             let key = test_key();
             let old = fake_jwt(1_000_000_000, "user_abc", "org", "client");
-            write_backend(&dir, AuthBackend::File, &key, &old, "rt-old");
+            write_backend(dir, AuthBackend::File, &key, &old, "rt-old");
             std::fs::write(dir.join("auth.v2.key"), B64.encode(key)).unwrap();
-            let auth = load_auth_v2(&dir).expect("loads");
+            let auth = load_auth_v2(dir).expect("loads");
             write_back(&auth, &old, "rt-new").unwrap();
             let mode = std::fs::metadata(auth.blob_path)
                 .unwrap()
@@ -919,8 +922,21 @@ mod tests {
                 .mode()
                 & 0o777;
             assert_eq!(mode, 0o600, "blob must stay owner-only");
-            let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn temp_blob_path_stays_distinct_across_backends() {
+        let dir = Path::new("/tmp/factory");
+        let file_tmp = temp_blob_path(&dir.join(AuthBackend::File.blob_name()));
+        let keychain_tmp = temp_blob_path(&dir.join(AuthBackend::LoginKeychain.blob_name()));
+        assert_ne!(file_tmp, keychain_tmp);
+        assert!(file_tmp
+            .to_string_lossy()
+            .ends_with("auth.v2.file.tokens-tmp"));
+        assert!(keychain_tmp
+            .to_string_lossy()
+            .ends_with("auth.v2.loginkeychain.tokens-tmp"));
     }
 
     #[test]
@@ -1001,18 +1017,18 @@ mod tests {
 
     #[test]
     fn write_back_skips_when_blob_changed_since_load() {
-        let dir = std::env::temp_dir().join(format!("tokens-test-race-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::TempDir::new().unwrap();
+        let dir = temp.path();
         let key = test_key();
         let old = fake_jwt(1_000_000_000, "user_abc", "org", "client");
-        write_backend(&dir, AuthBackend::File, &key, &old, "rt-old");
+        write_backend(dir, AuthBackend::File, &key, &old, "rt-old");
         std::fs::write(dir.join("auth.v2.key"), B64.encode(key)).unwrap();
-        let auth = load_auth_v2(&dir).expect("loads");
+        let auth = load_auth_v2(dir).expect("loads");
 
         // Droid rotates the blob concurrently: the bytes on disk no longer
         // match the ones this session was loaded from.
         let droid = fake_jwt(1_500_000_000, "user_abc", "org", "client");
-        write_backend(&dir, AuthBackend::File, &key, &droid, "rt-droid");
+        write_backend(dir, AuthBackend::File, &key, &droid, "rt-droid");
 
         let ours = fake_jwt(2_000_000_000, "user_abc", "org", "client");
         let written = write_back(&auth, &ours, "rt-ours").expect("write back");
@@ -1022,21 +1038,20 @@ mod tests {
         );
 
         // Droid's rotation survives untouched.
-        let reread = load_auth_v2(&dir).expect("re-reads");
+        let reread = load_auth_v2(dir).expect("re-reads");
         assert_eq!(reread.access_token, droid);
         assert_eq!(reread.refresh_token.as_deref(), Some("rt-droid"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn write_back_failure_preserves_rotated_pair_as_recovery() {
-        let dir = std::env::temp_dir().join(format!("tokens-test-rec-w-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::TempDir::new().unwrap();
+        let dir = temp.path();
         let key = test_key();
         let old = fake_jwt(1_000_000_000, "user_abc", "org", "client");
-        write_backend(&dir, AuthBackend::File, &key, &old, "rt-old");
+        write_backend(dir, AuthBackend::File, &key, &old, "rt-old");
         std::fs::write(dir.join("auth.v2.key"), B64.encode(key)).unwrap();
-        let auth = load_auth_v2(&dir).expect("loads");
+        let auth = load_auth_v2(dir).expect("loads");
 
         // Break the blob path so the write-back cannot be installed: reading
         // a directory fails, which stands in for the disk failing mid-write.
@@ -1051,17 +1066,16 @@ mod tests {
             .expect("rotated pair preserved as a decryptable recovery blob");
         assert_eq!(recovered.access_token, new);
         assert_eq!(recovered.refresh_token.as_deref(), Some("rt-new"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn load_auth_v2_prefers_fresher_recovery_over_canonical() {
-        let dir = std::env::temp_dir().join(format!("tokens-test-rec-l-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::TempDir::new().unwrap();
+        let dir = temp.path();
         let key = test_key();
         let stale = fake_jwt(1_000_000_000, "user_abc", "org", "client");
         let fresh = fake_jwt(2_000_000_000, "user_abc", "org", "client");
-        write_backend(&dir, AuthBackend::File, &key, &stale, "rt-stale");
+        write_backend(dir, AuthBackend::File, &key, &stale, "rt-stale");
         // A recovery copy leftover from a failed write-back, encrypted with
         // the same backend key and holding the fresher session.
         let pt = plaintext_json(&fresh, "rt-fresh");
@@ -1070,27 +1084,26 @@ mod tests {
         std::fs::write(&recovery, blob).unwrap();
         std::fs::write(dir.join("auth.v2.key"), B64.encode(key)).unwrap();
 
-        let auth = load_auth_v2(&dir).expect("loads");
+        let auth = load_auth_v2(dir).expect("loads");
         assert_eq!(auth.access_token, fresh);
         assert_eq!(auth.backend, AuthBackend::File);
         assert_eq!(auth.blob_path, dir.join(AuthBackend::File.blob_name()));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn write_back_from_recovery_replaces_stale_canonical_blob() {
-        let dir = std::env::temp_dir().join(format!("tokens-test-rec-wb-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::TempDir::new().unwrap();
+        let dir = temp.path();
         let key = test_key();
         let stale = fake_jwt(1_000_000_000, "user_abc", "org", "client");
         let fresh = fake_jwt(2_000_000_000, "user_abc", "org", "client");
-        write_backend(&dir, AuthBackend::File, &key, &stale, "rt-stale");
+        write_backend(dir, AuthBackend::File, &key, &stale, "rt-stale");
         let canonical = dir.join(AuthBackend::File.blob_name());
         let recovery = recovery_path(&canonical);
         let pt = plaintext_json(&fresh, "rt-fresh");
         std::fs::write(&recovery, make_blob(&key, &pt, [9u8; 16])).unwrap();
         std::fs::write(dir.join("auth.v2.key"), B64.encode(key)).unwrap();
-        let auth = load_auth_v2(&dir).expect("loads");
+        let auth = load_auth_v2(dir).expect("loads");
 
         let rotated = fake_jwt(3_000_000_000, "user_abc", "org", "client");
         let written = write_back(&auth, &rotated, "rt-rotated").expect("write back");
@@ -1107,15 +1120,12 @@ mod tests {
             !recovery_path(&recovery).exists(),
             "write-back must not create a nested recovery copy"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn write_back_from_recovery_creates_missing_canonical_blob() {
-        let dir =
-            std::env::temp_dir().join(format!("tokens-test-rec-missing-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::TempDir::new().unwrap();
+        let dir = temp.path();
         let key = test_key();
         let fresh = fake_jwt(2_000_000_000, "user_abc", "org", "client");
         let canonical = dir.join(AuthBackend::File.blob_name());
@@ -1123,7 +1133,7 @@ mod tests {
         let pt = plaintext_json(&fresh, "rt-fresh");
         std::fs::write(&recovery, make_blob(&key, &pt, [9u8; 16])).unwrap();
         std::fs::write(dir.join("auth.v2.key"), B64.encode(key)).unwrap();
-        let auth = load_auth_v2(&dir).expect("loads");
+        let auth = load_auth_v2(dir).expect("loads");
         assert_eq!(auth.blob_path, canonical);
 
         let rotated = fake_jwt(3_000_000_000, "user_abc", "org", "client");
@@ -1134,21 +1144,20 @@ mod tests {
             !recovery.exists(),
             "canonical write clears the recovery copy"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn successful_write_back_removes_recovery_file() {
-        let dir = std::env::temp_dir().join(format!("tokens-test-rec-c-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::TempDir::new().unwrap();
+        let dir = temp.path();
         let key = test_key();
         let old = fake_jwt(1_000_000_000, "user_abc", "org", "client");
-        write_backend(&dir, AuthBackend::File, &key, &old, "rt-old");
+        write_backend(dir, AuthBackend::File, &key, &old, "rt-old");
         std::fs::write(dir.join("auth.v2.key"), B64.encode(key)).unwrap();
         // Leftover from an earlier failed write-back; content irrelevant.
         let recovery = recovery_path(&dir.join(AuthBackend::File.blob_name()));
         std::fs::write(&recovery, "stale-recovery").unwrap();
-        let auth = load_auth_v2(&dir).expect("loads");
+        let auth = load_auth_v2(dir).expect("loads");
 
         let new = fake_jwt(2_000_000_000, "user_abc", "org", "client");
         let written = write_back(&auth, &new, "rt-new").expect("write back");
@@ -1157,7 +1166,6 @@ mod tests {
             !recovery.exists(),
             "successful write-back clears the recovery copy"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

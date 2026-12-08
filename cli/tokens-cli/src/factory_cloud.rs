@@ -8,14 +8,16 @@ use anyhow::{Context, Result};
 use chrono::{Duration, NaiveDate};
 use colored::Colorize;
 use fs2::FileExt;
-use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tokens_core::sessions::factory_cloud::{credentials_identity, FactoryCloudCredentials};
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 const API_BASE: &str = "https://api.factory.ai/api/v1/analytics/tokens";
 const HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -70,6 +72,7 @@ struct FactoryCloudStatus {
     credentials_path: String,
     usage_path: String,
     has_credentials: bool,
+    has_droid_session: bool,
     credentials_source: Option<&'static str>,
     user_ids: Vec<String>,
     has_cache: bool,
@@ -77,6 +80,7 @@ struct FactoryCloudStatus {
     synced_at: Option<String>,
     rows: usize,
     token_rows: usize,
+    subscription_rows: usize,
     billing_strategy: Option<String>,
     diagnostics: Vec<String>,
 }
@@ -383,22 +387,28 @@ async fn fetch_subscription_rows(
     start: NaiveDate,
     end: NaiveDate,
 ) -> Result<(Vec<Value>, Vec<NaiveDate>)> {
-    let mut dates = Vec::new();
+    let semaphore = Arc::new(Semaphore::new(SUBSCRIPTION_FETCH_CONCURRENCY));
+    let mut tasks = JoinSet::new();
     let mut date = start;
     while date <= end {
-        dates.push(date);
+        let permit = Arc::clone(&semaphore);
+        let client = client.clone();
+        let token = token.to_string();
+        tasks.spawn(async move {
+            let _guard = permit
+                .acquire_owned()
+                .await
+                .map_err(|_| anyhow::anyhow!("subscription fetch cancelled"))?;
+            let result = fetch_subscription_day(&client, &token, date).await;
+            Ok::<_, anyhow::Error>((date, result))
+        });
         date += Duration::days(1);
     }
-    let mut responses = futures::stream::iter(
-        dates
-            .into_iter()
-            .map(|date| async move { (date, fetch_subscription_day(client, token, date).await) }),
-    )
-    .buffered(SUBSCRIPTION_FETCH_CONCURRENCY);
+
     let mut rows = Vec::new();
     let mut failed = Vec::new();
-    // `buffered` yields responses in request order, so rows stay sorted by date.
-    while let Some((date, result)) = responses.next().await {
+    while let Some(joined) = tasks.join_next().await {
+        let (date, result) = joined.context("subscription fetch task panicked")??;
         match result {
             Ok(body) => {
                 if let Some(row) = subscription_row(date, &body) {
@@ -406,12 +416,13 @@ async fn fetch_subscription_rows(
                 }
             }
             Err(error) => {
-                // Dropping the stream cancels the remaining in-flight days.
                 if format!("{error:#}").contains("unauthorized") {
+                    tasks.abort_all();
                     anyhow::bail!("Factory rejected the user session token for subscription usage");
                 }
                 failed.push(date);
                 if failed.len() > SUBSCRIPTION_FAILURE_CAP {
+                    tasks.abort_all();
                     anyhow::bail!(
                         "Factory subscription usage requests keep failing ({} days failed so far): {error:#}",
                         failed.len()
@@ -420,6 +431,8 @@ async fn fetch_subscription_rows(
             }
         }
     }
+    rows.sort_by_key(|row| row.get("date").and_then(Value::as_str).map(str::to_string));
+    failed.sort();
     Ok((rows, failed))
 }
 
@@ -772,6 +785,25 @@ pub fn sync_failure_warning(error: &str, had_cache: bool) -> String {
     }
 }
 
+fn cache_identities_match(
+    cached_identity: Option<&str>,
+    cached_subscription_identity: Option<&str>,
+    expected_identity: &str,
+    expected_subscription_identity: Option<&str>,
+) -> bool {
+    if cached_identity != Some(expected_identity) {
+        return false;
+    }
+    match expected_subscription_identity {
+        Some(expected_sub) => {
+            let effective_sub = cached_subscription_identity
+                .or_else(|| cached_identity.filter(|id| id.starts_with("user:")));
+            effective_sub == Some(expected_sub)
+        }
+        None => true,
+    }
+}
+
 pub fn auto_sync_for_local_report() -> Option<String> {
     // The sidecar must be refreshed before every gate: logging out of Droid
     // makes `has_credentials` false, and the core parser still has to learn
@@ -790,9 +822,15 @@ pub fn auto_sync_for_local_report() -> Option<String> {
         analytics.as_ref().map(|(credentials, _)| credentials),
         local_auth.as_ref(),
     );
-    let cached_identity = tokens_core::sessions::factory_cloud::usage_cache_identity(&usage_path());
-    if cached_identity.as_deref() == Some(identity.as_str())
-        && usage_cache_age().is_some_and(|age| age < AUTO_SYNC_FRESHNESS)
+    let expected_sub = local_auth.as_ref().map(session_identity);
+    let (cached_identity, cached_sub_identity) =
+        tokens_core::sessions::factory_cloud::usage_cache_identities_pair(&usage_path());
+    if cache_identities_match(
+        cached_identity.as_deref(),
+        cached_sub_identity.as_deref(),
+        &identity,
+        expected_sub.as_deref(),
+    ) && usage_cache_age().is_some_and(|age| age < AUTO_SYNC_FRESHNESS)
     {
         return None;
     }
@@ -875,6 +913,7 @@ pub fn run_factory_cloud_logout(purge_cache: bool) -> Result<()> {
     if credentials.exists() {
         fs::remove_file(credentials)?;
     }
+    clear_sync_failure();
     if purge_cache {
         let usage = usage_path();
         if usage.exists() {
@@ -886,16 +925,17 @@ pub fn run_factory_cloud_logout(purge_cache: bool) -> Result<()> {
 }
 
 fn build_status() -> FactoryCloudStatus {
+    write_active_identity_sidecar();
     let credentials = load_credentials();
+    let has_droid_session = crate::factory_auth::factory_home_dir()
+        .and_then(|home| crate::factory_auth::load_auth_v2(&home))
+        .is_some();
     let cache = load_usage_cache();
-    let cache_eligible = cache.as_ref().map(|cache| {
-        tokens_core::sessions::factory_cloud::cache_identity_is_eligible(
-            cache.identity.as_deref(),
-            credentials.as_ref().map(|(credentials, _)| credentials),
-        )
-    });
+    let cache_eligible = cache
+        .as_ref()
+        .map(|_| tokens_core::sessions::factory_cloud::usage_cache_is_eligible(&usage_path()));
     let mut diagnostics = Vec::new();
-    if credentials.is_none() {
+    if credentials.is_none() && !has_droid_session {
         diagnostics.push("missing API key; run `tokens factory-cloud login`".to_string());
     }
     match cache_eligible {
@@ -918,7 +958,8 @@ fn build_status() -> FactoryCloudStatus {
         cache_dir: get_factory_cloud_cache_dir().to_string_lossy().to_string(),
         credentials_path: credentials_path().to_string_lossy().to_string(),
         usage_path: usage_path().to_string_lossy().to_string(),
-        has_credentials: credentials.is_some(),
+        has_credentials: credentials.is_some() || has_droid_session,
+        has_droid_session,
         credentials_source: credentials.as_ref().map(|(_, source)| *source),
         user_ids: credentials
             .as_ref()
@@ -932,6 +973,10 @@ fn build_status() -> FactoryCloudStatus {
         token_rows: cache
             .as_ref()
             .map(|cache| cache_token_rows(&cache.items))
+            .unwrap_or(0),
+        subscription_rows: cache
+            .as_ref()
+            .map(|cache| cache.subscription_items.len())
             .unwrap_or(0),
         billing_strategy: cache.and_then(|cache| cache.billing_strategy),
         diagnostics,
@@ -951,6 +996,7 @@ pub fn run_factory_cloud_status(json: bool) -> Result<()> {
         match status.credentials_source {
             Some("env") => FACTORY_API_KEY_ENV.green(),
             Some(_) => status.credentials_path.green(),
+            None if status.has_droid_session => "none (using Droid session)".bright_black(),
             None => "missing".yellow(),
         }
     );
@@ -982,6 +1028,13 @@ pub fn run_factory_cloud_status(json: bool) -> Result<()> {
     }
     println!("  {} {}", "Consumption rows:".bright_black(), status.rows);
     println!("  {} {}", "Token rows:".bright_black(), status.token_rows);
+    if status.subscription_rows > 0 || status.has_droid_session {
+        println!(
+            "  {} {}",
+            "Subscription rows:".bright_black(),
+            status.subscription_rows
+        );
+    }
     for diagnostic in &status.diagnostics {
         println!("{}", format!("  Warning: {diagnostic}").yellow());
     }
@@ -994,7 +1047,7 @@ pub fn run_factory_cloud_sync(json: bool, full: bool) -> Result<()> {
     let result = runtime.block_on(sync_factory_cloud_cache(full));
     if json {
         println!("{}", serde_json::to_string_pretty(&result)?);
-    } else if result.synced {
+    } else if result.synced || result.rows > 0 || result.subscription_rows > 0 {
         let mut summary = format!(
             "  Factory Cloud: synced {} consumption rows ({} with exact tokens)",
             result.rows, result.token_rows
@@ -1005,12 +1058,10 @@ pub fn run_factory_cloud_sync(json: bool, full: bool) -> Result<()> {
                 result.subscription_rows
             ));
         }
-        println!("{}", summary.green());
-        if let Some(error) = result.error.as_deref().filter(|e| !e.is_empty()) {
-            println!(
-                "{}",
-                format!("  Factory Cloud partial sync: {error}").yellow()
-            );
+        if result.synced {
+            println!("{}", summary.green());
+        } else {
+            println!("{}", summary.yellow());
         }
     }
     if result.synced {
@@ -1264,6 +1315,37 @@ mod tests {
             "input_tokens":2400000,"output_tokens":36000
         });
         assert_eq!(cache_token_rows(&[dimensionless, bad_date, documented]), 1);
+    }
+
+    #[test]
+    fn cache_identities_match_detects_droid_session_switch_in_mixed_cache() {
+        assert!(cache_identities_match(
+            Some("key-fp"),
+            Some("user:a:org:1"),
+            "key-fp",
+            Some("user:a:org:1"),
+        ));
+        assert!(!cache_identities_match(
+            Some("key-fp"),
+            Some("user:a:org:1"),
+            "key-fp",
+            Some("user:b:org:1"),
+        ));
+        assert!(!cache_identities_match(
+            Some("key-fp"),
+            None,
+            "key-fp",
+            Some("user:a:org:1"),
+        ));
+        // Session-only cache written without explicit subscriptionIdentity still matches.
+        assert!(cache_identities_match(
+            Some("user:a:org:1"),
+            None,
+            "user:a:org:1",
+            Some("user:a:org:1"),
+        ));
+        // Analytics-only cache without Droid session matches on key fingerprint.
+        assert!(cache_identities_match(Some("key-fp"), None, "key-fp", None,));
     }
 
     #[test]
