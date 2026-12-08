@@ -62,6 +62,7 @@ export const SUPPORTED_CLIENT_TYPES = [
   "craft-agent",
   "qoder",
   "kwwk",
+  "artex",
 ] as const;
 
 export type CcMirrorClientType = `cc-mirror/${string}`;

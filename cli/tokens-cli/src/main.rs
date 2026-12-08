@@ -844,6 +844,7 @@ pub enum ClientFilter {
     Kwwk,
     #[value(name = "trae-cli")]
     TraeCli,
+    Artex,
     Synthetic,
 }
 
@@ -911,6 +912,7 @@ impl ClientFilter {
             Self::Qoder => "qoder",
             Self::Kwwk => "kwwk",
             Self::TraeCli => "trae-cli",
+            Self::Artex => "artex",
             Self::Synthetic => "synthetic",
         }
     }
@@ -981,6 +983,7 @@ impl ClientFilter {
             Self::Qoder => Some(ClientId::Qoder),
             Self::Kwwk => Some(ClientId::Kwwk),
             Self::TraeCli => Some(ClientId::TraeCli),
+            Self::Artex => Some(ClientId::Artex),
             Self::Synthetic => None,
         }
     }
@@ -1047,6 +1050,7 @@ impl ClientFilter {
             ClientId::Qoder => Self::Qoder,
             ClientId::Kwwk => Self::Kwwk,
             ClientId::TraeCli => Self::TraeCli,
+            ClientId::Artex => Self::Artex,
         }
     }
 

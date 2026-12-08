@@ -70,6 +70,10 @@ function breakdownAt(revision: number, tokens: number): ClientBreakdownData {
   };
 }
 
+test("accepts ARTEX as a distinct client", () => {
+  expect(validateSubmission(submissionAt("artex", 1)).valid).toBe(true);
+});
+
 describe("per-client parser revision caps", () => {
   test("caps are pinned per client", () => {
     expect(maxSupportedParserRevision("codex")).toBe(4);

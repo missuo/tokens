@@ -1566,6 +1566,7 @@ fn parser_version(client: ClientId) -> u32 {
         ClientId::Mux => 1,
         ClientId::Crush => 1,
         ClientId::Goose => 1,
+        ClientId::Artex => 1,
         ClientId::Zed => 1,
         ClientId::Trae => 1,
         ClientId::Warp => 1,

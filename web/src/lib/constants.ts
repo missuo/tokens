@@ -90,6 +90,7 @@ export const SOURCE_DISPLAY_NAMES: Record<ClientType, string> = {
   hindsight: "Hindsight",
   "craft-agent": "Craft Agent",
   qoder: "Qoder",
+  artex: "ARTEX",
   kwwk: "kwwk",
 };
 
@@ -169,6 +170,7 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   // No Qoder brand asset is committed yet; the generic mark keeps the row
   // identifiable without borrowing another product's logo.
   qoder: `${GITHUB_CDN_BASE}/client-generic.svg`,
+  artex: `${GITHUB_CDN_BASE}/client-generic.svg`,
   kwwk: `${GITHUB_CDN_BASE}/client-kwwk.png`,
 };
 
@@ -231,13 +233,14 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
   hindsight: "#0891B2",
   "craft-agent": "#F97316",
   qoder: "#2ADB5C",
+  artex: "#126A9B",
   kwwk: "#F5B800",
 };
 
 /**
  * Every client the CLI scans, in display order.
  *
- * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 55 entries,
+ * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 58 entries,
  * excluding the two filter-only aliases (`synthetic`, `9router`) that have no
  * scan path of their own. Kept as an explicit list rather than derived from
  * SOURCE_DISPLAY_NAMES, which also carries those aliases and legacy keys.
@@ -246,6 +249,7 @@ export const SUPPORTED_CLIENTS: readonly ClientType[] = [
   "amp",
   "antigravity",
   "antigravity-cli",
+  "artex",
   "augment",
   "cherrystudio",
   "claude",
