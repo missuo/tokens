@@ -89,6 +89,8 @@ describe("per-client parser revision caps", () => {
     expect(maxSupportedParserRevision("amp")).toBe(2);
     expect(maxSupportedParserRevision("antigravity")).toBe(2);
     expect(maxSupportedParserRevision("antigravity-cli")).toBe(2);
+    // missuo/tokens#152: OpenCode claude-agent rows yield to Claude transcripts.
+    expect(maxSupportedParserRevision("opencode")).toBe(2);
     expect(maxSupportedParserRevision("devin-desktop")).toBe(1);
     expect(maxSupportedParserRevision("devin-cloud")).toBe(1);
     expect(maxSupportedParserRevision("claude")).toBe(1);
@@ -103,6 +105,7 @@ describe("per-client parser revision caps", () => {
     ["amp", 2],
     ["antigravity", 2],
     ["antigravity-cli", 2],
+    ["opencode", 2],
     ["claude", 1],
   ] as const) {
     test(`${client} accepts revision ${cap} and rejects ${cap + 1}`, () => {

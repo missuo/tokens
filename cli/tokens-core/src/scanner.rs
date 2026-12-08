@@ -2302,6 +2302,13 @@ fn scan_all_clients_with_env_strategy_inner(
         enabled.insert(ClientId::DevinCli);
         enabled.insert(ClientId::DevinDesktop);
     }
+    // OpenCode's `claude-agent` provider runs turns through Claude Code, which
+    // writes full-fidelity transcripts under `~/.claude/projects`. Scan Claude
+    // as a lookup input even on an opencode-only run so duplicate `claude_agent`
+    // rows still yield to the local Claude transcript (missuo/tokens#152).
+    if enabled.contains(&ClientId::OpenCode) {
+        enabled.insert(ClientId::Claude);
+    }
 
     // Desktop ACP filenames need Devin CLI database titles to recover their
     // session/model/workspace metadata. Treat configured CLI roots as lookup

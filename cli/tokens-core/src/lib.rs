@@ -1590,6 +1590,157 @@ fn parse_all_messages_streaming<S: MessageSink>(
         unreachable!("uncached Codex sources return before fingerprint validation")
     }
 
+    const OPENCODE_CLAUDE_FALLBACK_WINDOW_MS: i64 = 10 * 60 * 1000;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    struct ClaudeAgentTurnKey {
+        input: i64,
+        output_total: i64,
+        cache_read: i64,
+        cache_write: i64,
+    }
+
+    impl ClaudeAgentTurnKey {
+        fn from_message(message: &UnifiedMessage) -> Option<Self> {
+            let output_total = message
+                .tokens
+                .output
+                .saturating_add(message.tokens.reasoning);
+            let total = message
+                .tokens
+                .input
+                .saturating_add(output_total)
+                .saturating_add(message.tokens.cache_read)
+                .saturating_add(message.tokens.cache_write);
+            if total <= 0 {
+                return None;
+            }
+            Some(Self {
+                input: message.tokens.input,
+                output_total,
+                cache_read: message.tokens.cache_read,
+                cache_write: message.tokens.cache_write,
+            })
+        }
+    }
+
+    fn parse_claude_lane(
+        scan_result: &scanner::ScanResult,
+        home_dir: &str,
+        source_cache: &mut message_cache::SourceMessageCache,
+        pricing: Option<&pricing::PricingService>,
+    ) -> Vec<UnifiedMessage> {
+        let claude_home = PathBuf::from(home_dir);
+        let claude_outcomes: Vec<CachedParseOutcome> = scan_result
+            .get(ClientId::Claude)
+            .par_iter()
+            .map(|path| {
+                // Claude Code rewrites a transcript in place on resume/compact,
+                // so a file can lose assistant turns it already published. The
+                // retaining loader keeps those turns in the cache entry for as
+                // long as the file itself exists; deleting the transcript still
+                // drops them via `prune_missing_files`, which is what makes local
+                // disk remain the source of truth.
+                //
+                // Only assistant turns are eligible: their `messageId:requestId`
+                // key comes from the API response, so a retained copy still
+                // collapses against the same turn replayed into a forked
+                // transcript. Tool-result keys embed the transcript's file stem
+                // and would not — see `dedup_key_is_globally_stable`.
+                load_or_parse_source_with_fingerprint_retaining_history(
+                    message_cache::CacheIdentity::for_client(ClientId::Claude),
+                    path,
+                    source_cache,
+                    pricing,
+                    sessions::claudecode::dedup_key_is_globally_stable,
+                    |path, cached| {
+                        message_cache::SourceFingerprint::check_claude_code_path_with_home_samples_only(
+                            path,
+                            cached,
+                            Some(&claude_home),
+                        )
+                    },
+                    |path| {
+                        sessions::claudecode::parse_claude_file_with_home(path, Some(&claude_home))
+                    },
+                )
+            })
+            .collect();
+        let mut claude_messages: Vec<(bool, UnifiedMessage)> = Vec::new();
+        let mut claude_keyed_indices: HashMap<String, usize> = HashMap::new();
+        for outcome in claude_outcomes {
+            for message in outcome.messages {
+                let Some(key) = message.dedup_key.clone().filter(|key| !key.is_empty()) else {
+                    claude_messages.push((false, message));
+                    continue;
+                };
+                let is_retained = outcome.retained_message_keys.contains(&key);
+                let Some(index) = claude_keyed_indices.get(&key).copied() else {
+                    claude_keyed_indices.insert(key, claude_messages.len());
+                    claude_messages.push((is_retained, message));
+                    continue;
+                };
+
+                let (existing_is_retained, existing) = &mut claude_messages[index];
+                merge_claude_cross_file_duplicate(
+                    existing,
+                    existing_is_retained,
+                    message,
+                    is_retained,
+                    pricing,
+                );
+            }
+            if let Some(entry) = outcome.cache_entry {
+                source_cache.insert(entry);
+            }
+        }
+        claude_messages
+            .into_iter()
+            .map(|(_, message)| message)
+            .collect()
+    }
+
+    fn index_claude_messages_for_opencode_dedup(
+        messages: &[UnifiedMessage],
+        session_ids: &mut HashSet<String>,
+        turn_timestamps: &mut HashMap<ClaudeAgentTurnKey, Vec<i64>>,
+    ) {
+        for message in messages {
+            if message.client != "claude" {
+                continue;
+            }
+            if !message.session_id.is_empty() {
+                session_ids.insert(message.session_id.clone());
+            }
+            if let Some(key) = ClaudeAgentTurnKey::from_message(message) {
+                turn_timestamps
+                    .entry(key)
+                    .or_default()
+                    .push(message.timestamp);
+            }
+        }
+    }
+
+    fn consume_matching_claude_turn(
+        turn_timestamps: &mut HashMap<ClaudeAgentTurnKey, Vec<i64>>,
+        message: &UnifiedMessage,
+    ) -> bool {
+        let Some(key) = ClaudeAgentTurnKey::from_message(message) else {
+            return false;
+        };
+        let Some(timestamps) = turn_timestamps.get_mut(&key) else {
+            return false;
+        };
+        if let Some(pos) = timestamps
+            .iter()
+            .position(|&ts| (ts - message.timestamp).abs() <= OPENCODE_CLAUDE_FALLBACK_WINDOW_MS)
+        {
+            timestamps.swap_remove(pos);
+            return true;
+        }
+        false
+    }
+
     let scan_result = scanner::scan_all_clients_with_scanner_settings(
         home_dir,
         clients,
@@ -1617,6 +1768,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
             timezone: timezone.is_pinned().then_some(timezone),
         }
     };
+    let include_claude = include_synthetic || clients.iter().any(|c| c == "claude");
     let include_devin_cli = include_synthetic || clients.iter().any(|c| c == "devin-cli");
     let include_devin_desktop = include_synthetic || clients.iter().any(|c| c == "devin-desktop");
     let include_devin_cloud = include_all || clients.iter().any(|c| c == "devin-cloud");
@@ -1627,10 +1779,30 @@ fn parse_all_messages_streaming<S: MessageSink>(
     let include_codebuff = include_all || clients.iter().any(|c| c == "codebuff");
     let include_freebuff = include_all || clients.iter().any(|c| c == "freebuff");
 
+    // Parse Claude Code before OpenCode so OpenCode's `claude-agent` provider
+    // rows can yield to surviving local Claude Code transcripts (which carry
+    // exact model IDs, pricing, and complete turn counts; missuo/tokens#152).
+    let mut claude_indexed = false;
+    let mut claude_session_ids: HashSet<String> = HashSet::new();
+    let mut claude_turn_timestamps: HashMap<ClaudeAgentTurnKey, Vec<i64>> = HashMap::new();
+    if include_claude {
+        let claude_messages =
+            parse_claude_lane(&scan_result, home_dir, &mut source_cache, pricing);
+        index_claude_messages_for_opencode_dedup(
+            &claude_messages,
+            &mut claude_session_ids,
+            &mut claude_turn_timestamps,
+        );
+        claude_indexed = true;
+        all_messages.extend(claude_messages);
+        flush_lane(&mut all_messages, &flush_context, sink);
+    }
+
     // Parse OpenCode: prefer SQLite, collapse forked SQLite history there, then
     // suppress legacy JSON overlap by message identity.
     let mut opencode_seen: HashSet<String> = HashSet::new();
     let mut opencode_sqlite_locations: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut opencode_messages: Vec<UnifiedMessage> = Vec::new();
 
     for db_path in &scan_result.opencode_dbs {
         let CachedParseOutcome {
@@ -1653,7 +1825,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                     continue;
                 }
             }
-            all_messages.push(message);
+            opencode_messages.push(message);
         }
 
         if let Some(entry) = cache_entry {
@@ -1680,7 +1852,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
         })
         .collect();
     for outcome in opencode_outcomes {
-        all_messages.extend(outcome.messages.into_iter().filter(|message| {
+        opencode_messages.extend(outcome.messages.into_iter().filter(|message| {
             message
                 .dedup_key
                 .as_ref()
@@ -1690,6 +1862,53 @@ fn parse_all_messages_streaming<S: MessageSink>(
             source_cache.insert(entry);
         }
     }
+
+    // Drop OpenCode `claude-agent` rows whose underlying Claude Code transcript
+    // is present locally so the session is counted once under `claude` (with
+    // exact model IDs and pricing), while preserving older OpenCode rows whose
+    // Claude transcripts have already been cleaned up.
+    let has_opencode_claude_agent = opencode_messages
+        .iter()
+        .any(|m| sessions::opencode::is_claude_agent_provider(&m.provider_id));
+    if has_opencode_claude_agent {
+        if !claude_indexed {
+            let claude_lookup =
+                parse_claude_lane(&scan_result, home_dir, &mut source_cache, pricing);
+            index_claude_messages_for_opencode_dedup(
+                &claude_lookup,
+                &mut claude_session_ids,
+                &mut claude_turn_timestamps,
+            );
+        }
+        if !claude_session_ids.is_empty() || !claude_turn_timestamps.is_empty() {
+            let mut native_sessions: HashMap<String, HashSet<String>> = HashMap::new();
+            for db_path in &scan_result.opencode_dbs {
+                for (oc_session_id, claude_ids) in
+                    sessions::opencode::collect_claude_agent_native_sessions(db_path)
+                {
+                    native_sessions
+                        .entry(oc_session_id)
+                        .or_default()
+                        .extend(claude_ids);
+                }
+            }
+            opencode_messages.retain(|message| {
+                if !sessions::opencode::is_claude_agent_provider(&message.provider_id) {
+                    return true;
+                }
+                if claude_session_ids.contains(&message.session_id) {
+                    return false;
+                }
+                if let Some(mapped_ids) = native_sessions.get(&message.session_id) {
+                    return !mapped_ids
+                        .iter()
+                        .any(|native_id| claude_session_ids.contains(native_id));
+                }
+                !consume_matching_claude_turn(&mut claude_turn_timestamps, message)
+            });
+        }
+    }
+    all_messages.extend(opencode_messages);
 
     // Parse MiMo Code: SQLite database(s)
     // OpenCode is the largest lane; release it before MiMo Code starts.
@@ -1741,71 +1960,6 @@ fn parse_all_messages_streaming<S: MessageSink>(
     }
 
     // MiMo Code is done indexing into `all_messages`; release it.
-    flush_lane(&mut all_messages, &flush_context, sink);
-
-    let claude_home = PathBuf::from(home_dir);
-    let claude_outcomes: Vec<CachedParseOutcome> = scan_result
-        .get(ClientId::Claude)
-        .par_iter()
-        .map(|path| {
-            // Claude Code rewrites a transcript in place on resume/compact,
-            // so a file can lose assistant turns it already published. The
-            // retaining loader keeps those turns in the cache entry for as
-            // long as the file itself exists; deleting the transcript still
-            // drops them via `prune_missing_files`, which is what makes local
-            // disk remain the source of truth.
-            //
-            // Only assistant turns are eligible: their `messageId:requestId`
-            // key comes from the API response, so a retained copy still
-            // collapses against the same turn replayed into a forked
-            // transcript. Tool-result keys embed the transcript's file stem
-            // and would not — see `dedup_key_is_globally_stable`.
-            load_or_parse_source_with_fingerprint_retaining_history(
-                message_cache::CacheIdentity::for_client(ClientId::Claude),
-                path,
-                &source_cache,
-                pricing,
-                sessions::claudecode::dedup_key_is_globally_stable,
-                |path, cached| {
-                    message_cache::SourceFingerprint::check_claude_code_path_with_home_samples_only(
-                        path,
-                        cached,
-                        Some(&claude_home),
-                    )
-                },
-                |path| sessions::claudecode::parse_claude_file_with_home(path, Some(&claude_home)),
-            )
-        })
-        .collect();
-    let mut claude_messages: Vec<(bool, UnifiedMessage)> = Vec::new();
-    let mut claude_keyed_indices: HashMap<String, usize> = HashMap::new();
-    for outcome in claude_outcomes {
-        for message in outcome.messages {
-            let Some(key) = message.dedup_key.clone().filter(|key| !key.is_empty()) else {
-                claude_messages.push((false, message));
-                continue;
-            };
-            let is_retained = outcome.retained_message_keys.contains(&key);
-            let Some(index) = claude_keyed_indices.get(&key).copied() else {
-                claude_keyed_indices.insert(key, claude_messages.len());
-                claude_messages.push((is_retained, message));
-                continue;
-            };
-
-            let (existing_is_retained, existing) = &mut claude_messages[index];
-            merge_claude_cross_file_duplicate(
-                existing,
-                existing_is_retained,
-                message,
-                is_retained,
-                pricing,
-            );
-        }
-        if let Some(entry) = outcome.cache_entry {
-            source_cache.insert(entry);
-        }
-    }
-    all_messages.extend(claude_messages.into_iter().map(|(_, message)| message));
     flush_lane(&mut all_messages, &flush_context, sink);
 
     // Rollouts OpenClaw drove through Codex app-server leave the codex parser
