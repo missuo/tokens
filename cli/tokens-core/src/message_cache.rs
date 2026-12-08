@@ -1536,6 +1536,13 @@ fn parser_version(client: ClientId) -> u32 {
         // The same version also drops an upstream org prefix from the model
         // (`zai-org/GLM-5.3-Flash` -> `GLM-5.3-Flash`); both shipped together.
         ClientId::Amp => 2,
+        // v1->v2 for both Antigravity database clients: the shared protobuf
+        // usage decoder no longer counts the model enum as input, extracts
+        // cache writes, and maps thinking/response output to the right buckets.
+        // Byte-identical databases parse differently, so cached rows must be
+        // rebuilt.
+        ClientId::Antigravity => 2,
+        ClientId::AntigravityCli => 2,
         // The remaining clients parse their own formats and have never
         // shipped a parser-only change that leaves byte-identical input
         // parsing differently, so all of them are at version 1. Repeating
@@ -1558,13 +1565,11 @@ fn parser_version(client: ClientId) -> u32 {
         ClientId::Mux => 1,
         ClientId::Crush => 1,
         ClientId::Goose => 1,
-        ClientId::Antigravity => 1,
         ClientId::Zed => 1,
         ClientId::Trae => 1,
         ClientId::Warp => 1,
         ClientId::Gjc => 1,
         ClientId::CommandCode => 1,
-        ClientId::AntigravityCli => 1,
         ClientId::Augment => 1,
         ClientId::CherryStudio => 1,
         ClientId::Mcode => 1,
@@ -4275,6 +4280,12 @@ mod tests {
     }
 
     #[test]
+    fn test_antigravity_protobuf_parser_version_invalidates_v1_entries() {
+        assert_eq!(parser_version(ClientId::Antigravity), 2);
+        assert_eq!(parser_version(ClientId::AntigravityCli), 2);
+    }
+
+    #[test]
     fn test_unsloth_provider_parser_version_invalidates_v1_entries() {
         assert_eq!(parser_version(ClientId::Unsloth), 2);
     }
@@ -5154,7 +5165,7 @@ mod tests {
                     (ClientId::Omp, 2),
                     (ClientId::Senpi, 2),
                     (ClientId::CraftAgent, 2),
-        (ClientId::Kwwk, 0),
+                    (ClientId::Kwwk, 0),
                     (ClientId::PrimeAgent, 3),
                 ],
             ),

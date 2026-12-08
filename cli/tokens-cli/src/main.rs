@@ -1600,7 +1600,11 @@ struct TsTokenContributionData {
 /// the thread's creation (missuo/tokens#64), which in threads exported from
 /// ampcode.com moved a fifth of the tokens off the day they were booked on;
 /// Amp does not delete thread files, so the creation day may drop to its real
-/// total. Claude's and Grok's smaller
+/// total. Antigravity and Antigravity CLI 2: the conversation-database
+/// protobuf model enum is no longer counted as input, cache writes are
+/// extracted, and thinking/response output are mapped correctly; the
+/// databases retain the history behind the corrected lower input totals.
+/// Claude's and Grok's smaller
 /// corrections are deliberately not bumped: both clients delete old session
 /// files, and a bump would let a total that shrank because history vanished
 /// overwrite the stored one.
@@ -1613,6 +1617,7 @@ fn submit_parser_revision(client: &str) -> u32 {
         "devin-cli" => 2,
         "hermes" => 2,
         "amp" => 2,
+        "antigravity" | "antigravity-cli" => 2,
         _ => 1,
     }
 }
@@ -4183,17 +4188,30 @@ mod help_catalogues {
     #[test]
     fn json_runs_are_detected_before_parsing() {
         assert!(json_requested_in(os_args(&["status", "--json"])));
-        assert!(json_requested_in(os_args(&["--lang", "ja", "status", "--json"])));
+        assert!(json_requested_in(os_args(&[
+            "--lang", "ja", "status", "--json"
+        ])));
         assert!(!json_requested_in(os_args(&["--lang", "ja", "status"])));
         // After `--` it belongs to a wrapped command, not to us.
-        assert!(!json_requested_in(os_args(&["headless", "codex", "--", "--json"])));
+        assert!(!json_requested_in(os_args(&[
+            "headless", "codex", "--", "--json"
+        ])));
     }
 
     #[test]
     fn lang_flag_is_read_from_raw_arguments() {
-        assert_eq!(lang_flag_in(os_args(&["--lang", "ja", "status"])).as_deref(), Some("ja"));
-        assert_eq!(lang_flag_in(os_args(&["status", "--lang=zh-CN"])).as_deref(), Some("zh-CN"));
-        assert_eq!(lang_flag_in(os_args(&["status", "--", "--lang", "ja"])), None);
+        assert_eq!(
+            lang_flag_in(os_args(&["--lang", "ja", "status"])).as_deref(),
+            Some("ja")
+        );
+        assert_eq!(
+            lang_flag_in(os_args(&["status", "--lang=zh-CN"])).as_deref(),
+            Some("zh-CN")
+        );
+        assert_eq!(
+            lang_flag_in(os_args(&["status", "--", "--lang", "ja"])),
+            None
+        );
         assert_eq!(lang_flag_in(os_args(&["status"])), None);
     }
 
@@ -4435,6 +4453,8 @@ mod submit_parser_revisions {
         assert_eq!(submit_parser_revision("hermes"), 2);
         // missuo/tokens#64: usage moves off the thread creation day.
         assert_eq!(submit_parser_revision("amp"), 2);
+        assert_eq!(submit_parser_revision("antigravity"), 2);
+        assert_eq!(submit_parser_revision("antigravity-cli"), 2);
         assert_eq!(submit_parser_revision("devin-desktop"), 1);
         assert_eq!(submit_parser_revision("claude"), 1);
     }
