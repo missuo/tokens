@@ -1760,7 +1760,6 @@ pub(crate) fn codex_message_is_human_turn(message: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{aggregate_model_usage_entries, GroupBy};
     use std::io::{BufRead, Cursor, Error, ErrorKind, Seek, SeekFrom, Write};
     use tempfile::NamedTempFile;
 
@@ -2060,31 +2059,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![Some(1_000), Some(4_000), Some(2_000)]
         );
-    }
-
-    #[test]
-    fn test_duration_fixture_aggregates_and_serializes_performance() {
-        let file = create_test_file(CODEX_DURATION_FIXTURE);
-        let messages = parse_codex_file(file.path());
-
-        let entries = aggregate_model_usage_entries(messages, &GroupBy::ClientModel);
-
-        assert_eq!(entries.len(), 1);
-        let performance = &entries[0].performance;
-        assert_eq!(performance.total_duration_ms, 7_000);
-        assert_eq!(performance.timed_tokens, 160);
-        assert_eq!(performance.sample_count, 3);
-        assert_eq!(performance.token_coverage, 1.0);
-        let expected_ms_per_1k = 7_000.0 * 1_000.0 / 160.0;
-        assert!((performance.ms_per_1k_tokens.unwrap() - expected_ms_per_1k).abs() < f64::EPSILON);
-
-        let json = serde_json::to_value(performance).unwrap();
-        assert_eq!(json["totalDurationMs"], 7_000);
-        assert_eq!(json["timedTokens"], 160);
-        assert_eq!(json["sampleCount"], 3);
-        assert_eq!(json["tokenCoverage"], 1.0);
-        assert!(json["msPer1KTokens"].is_number());
-        assert!(json.get("total_duration_ms").is_none());
     }
 
     #[test]

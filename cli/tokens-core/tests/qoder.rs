@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use tokens_core::pricing::{litellm::ModelPricing, PricingService};
 use tokens_core::scanner::{scan_all_clients_with_scanner_settings, ScannerSettings};
 use tokens_core::{
-    parse_local_clients, parse_local_unified_messages_with_pricing,
+    parse_local_unified_messages_with_pricing,
     parse_local_unified_messages_with_pricing_uncached, ClientId, LocalParseOptions, PathRoot,
     UnifiedMessage,
 };
@@ -116,9 +116,6 @@ async fn test_qoder_both_editions_are_merged_without_cross_deduplication() {
         &ScannerSettings::default(),
     );
     assert_eq!(scan.get(ClientId::Qoder).len(), 3);
-
-    let parsed = parse_local_clients(qoder_options(home.path())).unwrap();
-    assert_eq!(parsed.counts.get(ClientId::Qoder), 3);
 
     let messages = parse_uncached(home.path()).await;
     assert_eq!(messages.len(), 3);
@@ -312,10 +309,6 @@ async fn test_qoder_credit_only_rows_are_never_estimated() {
         messages.is_empty(),
         "credit-only rows carry no measured tokens"
     );
-
-    let parsed = parse_local_clients(qoder_options(home.path())).unwrap();
-    assert_eq!(parsed.counts.get(ClientId::Qoder), 0);
-    assert!(parsed.messages.is_empty());
 }
 
 /// T10: a BYOK row keeps its vendor and every cache bucket, including the 1h
@@ -851,8 +844,6 @@ async fn test_qoder_absent_installation_degrades_to_empty() {
     let home = common::temp_home();
     let messages = parse_uncached(home.path()).await;
     assert!(messages.is_empty());
-    let parsed = parse_local_clients(qoder_options(home.path())).unwrap();
-    assert_eq!(parsed.counts.get(ClientId::Qoder), 0);
 }
 
 /// Minimal env guard: `paths::test_env` is crate-private, and these tests are

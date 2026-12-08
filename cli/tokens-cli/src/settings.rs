@@ -138,16 +138,9 @@ pub struct Settings {
     pub minutely_tab_enabled: bool,
     #[serde(default)]
     pub autosubmit: AutosubmitSettings,
-    /// User-defined model-name aliases folded at grouping time. Different
-    /// name-strings for one physical model (e.g. `claude-opus-4-8-cc`,
-    /// `anthropic/claude-opus-4-8`) map to a single canonical name so usage
-    /// stats do not split across rows. Keys and values are matched
-    /// case-insensitively against the normalized model name.
-    ///
-    /// `#[serde(default)]` keeps settings.json files written before the field
-    /// existed loading cleanly; an absent or empty map means no folding.
-    #[serde(default)]
-    pub model_aliases: tokens_core::ModelAliasMap,
+    /// Preserved for backwards compatibility with existing `settings.json` files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_aliases: Option<serde_json::Value>,
     /// Model ID prefixes to remove from local reports and uploaded usage.
     /// Empty by default. Devices submitting the same usage must share these rules.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -219,7 +212,7 @@ impl Default for Settings {
             light: LightSettings::default(),
             minutely_tab_enabled: false,
             autosubmit: AutosubmitSettings::default(),
-            model_aliases: tokens_core::ModelAliasMap::default(),
+            model_aliases: None,
             model_id_prefixes_to_strip: Vec::new(),
             timezone: None,
             share_mcp_server_names: false,

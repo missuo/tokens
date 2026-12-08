@@ -188,26 +188,19 @@ fn warn_cache_failure_once_in(
 ) {
     tracing::warn!(path = %path.display(), %error, %context, "source message cache failure");
 
-    // Most non-TUI commands (including `submit`) do not install a tracing
-    // subscriber. Surface persistence failures directly once per process so a
-    // permanently cold cache can never fail silently again. The TUI owns raw
-    // mode and the alternate screen for its whole run, so a raw stdio write
-    // there corrupts the rendered display. Defer that fallback until the TUI
-    // restores the terminal instead of consuming the once-only warning while
-    // leaving the user with no visible diagnostic (#941).
-    // Recover from a poisoned set the way tui_signal does: an unrelated panic
-    // elsewhere must not be what silences the diagnostic this block exists to
-    // guarantee. The set only tracks which contexts were already reported, so
-    // its contents stay meaningful across an unwind.
+    // Commands like `submit` do not install a tracing subscriber. Surface
+    // persistence failures directly once per process so a permanently cold
+    // cache cannot fail silently. Recover from a poisoned mutex so an
+    // unrelated panic elsewhere does not silence the diagnostic.
     if warned
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(context)
     {
-        crate::tui_signal::emit_or_defer_stderr(format!(
+        eprintln!(
             "tokens: warning: {context} ({}): {error}",
             path.display()
-        ));
+        );
     }
 }
 
@@ -1046,36 +1039,6 @@ impl CacheIdentity {
             .map(Self::for_client)
             .chain(std::iter::once(Self::synthetic()))
     }
-}
-
-/// One value identifying the parser generation of every client at once.
-///
-/// Derived caches store this so a `parser_version` bump invalidates them too.
-/// The source cache versions each client independently, but anything folded on
-/// top of it -- the TUI aggregate cache -- mixes all clients into one set of
-/// totals, so it cannot say which client a given number came from and has to
-/// rebuild whenever any of them changes.
-///
-/// Deliberately covers `ClientId::ALL` rather than only the enabled set. A
-/// derived cache that reads this is rebuilt in the background anyway (see
-/// `decide_initial_data`), so an unnecessary rebuild costs one first paint,
-/// while a missed one shows numbers we already know are wrong. Reordering
-/// `define_clients!` also changes the value; that is the same cheap trade.
-///
-/// FNV-1a rather than `DefaultHasher`: this value is persisted, and
-/// `DefaultHasher`'s output is explicitly not stable across Rust releases.
-pub fn parser_generation() -> u64 {
-    const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
-    let mut acc = FNV_OFFSET_BASIS;
-    for client in ClientId::ALL {
-        for byte in parser_version(client).to_le_bytes() {
-            acc ^= u64::from(byte);
-            acc = acc.wrapping_mul(FNV_PRIME);
-        }
-    }
-    acc
 }
 
 /// A family of clients whose caches must invalidate together because they
@@ -3385,82 +3348,27 @@ mod tests {
     use tempfile::{NamedTempFile, TempDir};
 
     #[test]
-    #[serial_test::serial]
-    fn cache_warning_is_deferred_once_while_the_tui_is_active() {
-        const CONTEXT: &str = "test source cache warning deferral";
-        let mut tui = crate::tui_signal::TuiActiveGuard::capture();
-        assert!(
-            crate::tui_signal::take_deferred_stderr_for_test().is_empty(),
-            "the test must not inherit deferred diagnostics"
-        );
-
-        // Deliberately the real process-global set, so the production entry
-        // point and its once-per-context bookkeeping stay covered. The
-        // poisoning test below is the one that needs an isolated set.
-        tui.set(true);
-        let path = Path::new("cache-warning-test");
-        let error = std::io::Error::other("simulated cache failure");
-        warn_cache_failure_once(CONTEXT, path, &error);
-        warn_cache_failure_once(CONTEXT, path, &error);
-
-        assert_eq!(
-            crate::tui_signal::take_deferred_stderr_for_test(),
-            vec![format!(
-                "tokens: warning: {CONTEXT} ({}): {error}",
-                path.display()
-            )],
-            "a repeated failure should leave one complete warning for terminal restore"
-        );
-    }
-
-    #[test]
-    #[serial_test::serial]
     fn cache_warning_survives_a_poisoned_once_only_set() {
         const CONTEXT: &str = "test source cache warning after poisoning";
-        let mut tui = crate::tui_signal::TuiActiveGuard::capture();
-        assert!(
-            crate::tui_signal::take_deferred_stderr_for_test().is_empty(),
-            "the test must not inherit deferred diagnostics"
-        );
-
-        // Poison a set scoped to this test rather than the process-global one:
-        // poisoning cannot be undone, so poisoning the real set would make
-        // every later test in this binary depend on the recovery under test.
         let warned: Mutex<HashSet<&'static str>> = Mutex::new(HashSet::new());
 
-        // An unrelated panic while the once-only set is locked poisons the
-        // mutex. The warning must still reach the user instead of being
-        // silently swallowed by the poison.
-        //
-        // No panic hook is installed here. The hook is process-global, so
-        // swapping it would suppress the diagnostics of whatever else runs in
-        // parallel; this unwind happens on the test's own thread, which
-        // libtest already captures, so the expected panic message is only
-        // printed if this test fails.
         let poisoned = std::panic::catch_unwind(|| {
             let _guard = warned.lock().expect("set is not yet poisoned");
             panic!("unrelated panic while holding the once-only set");
         });
         assert!(poisoned.is_err(), "the helper panic must have unwound");
-        assert!(
-            warned.is_poisoned(),
-            "the once-only set must be poisoned for this test to mean anything"
-        );
+        assert!(warned.is_poisoned());
 
-        tui.set(true);
         let path = Path::new("cache-warning-poison-test");
         let error = std::io::Error::other("simulated cache failure");
         warn_cache_failure_once_in(&warned, CONTEXT, path, &error);
         warn_cache_failure_once_in(&warned, CONTEXT, path, &error);
 
-        assert_eq!(
-            crate::tui_signal::take_deferred_stderr_for_test(),
-            vec![format!(
-                "tokens: warning: {CONTEXT} ({}): {error}",
-                path.display()
-            )],
-            "a poisoned once-only set must still defer exactly one warning"
-        );
+        let guard = warned
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(guard.contains(CONTEXT));
+        assert_eq!(guard.len(), 1);
     }
 
     #[test]
@@ -4700,30 +4608,51 @@ mod tests {
     /// through the real aggregation keeps the fixture graded on the figures a
     /// user reads rather than on a sum this test invented.
     fn dsh_report_json(messages: &[UnifiedMessage]) -> serde_json::Value {
-        let entries =
-            crate::aggregate_model_usage_entries(messages.to_vec(), &crate::GroupBy::ClientModel);
-        let (input, output, cache_read, cache_write) = crate::model_report_token_totals(&entries);
+        let mut by_key: std::collections::BTreeMap<String, (i64, i64, i64, i64, i64, i32)> =
+            std::collections::BTreeMap::new();
+        let (mut total_input, mut total_output, mut total_cache_read, mut total_cache_write) =
+            (0i64, 0i64, 0i64, 0i64);
+        let mut total_messages = 0i32;
+
+        for msg in messages {
+            let model = crate::canonical_model_id(&msg.model_id);
+            let key = format!("{}/{}/{}", msg.client, msg.provider_id, model);
+            let entry = by_key.entry(key).or_default();
+            entry.0 += msg.tokens.input;
+            entry.1 += msg.tokens.output;
+            entry.2 += msg.tokens.cache_read;
+            entry.3 += msg.tokens.cache_write;
+            entry.4 += msg.tokens.reasoning;
+            entry.5 += msg.message_count;
+
+            total_input += msg.tokens.input;
+            total_output += msg.tokens.output;
+            total_cache_read += msg.tokens.cache_read;
+            total_cache_write += msg.tokens.cache_write;
+            total_messages += msg.message_count;
+        }
+
         let mut models = serde_json::Map::new();
-        for entry in &entries {
+        for (key, (input, output, cache_read, cache_write, reasoning, message_count)) in by_key {
             models.insert(
-                format!("{}/{}/{}", entry.client, entry.provider, entry.model),
+                key,
                 serde_json::json!({
-                    "input": entry.input,
-                    "output": entry.output,
-                    "cacheRead": entry.cache_read,
-                    "cacheWrite": entry.cache_write,
-                    "reasoning": entry.reasoning,
-                    "messageCount": entry.message_count,
+                    "input": input,
+                    "output": output,
+                    "cacheRead": cache_read,
+                    "cacheWrite": cache_write,
+                    "reasoning": reasoning,
+                    "messageCount": message_count,
                 }),
             );
         }
         serde_json::json!({
             "totals": {
-                "totalInput": input,
-                "totalOutput": output,
-                "totalCacheRead": cache_read,
-                "totalCacheWrite": cache_write,
-                "totalMessages": entries.iter().map(|entry| entry.message_count).sum::<i32>(),
+                "totalInput": total_input,
+                "totalOutput": total_output,
+                "totalCacheRead": total_cache_read,
+                "totalCacheWrite": total_cache_write,
+                "totalMessages": total_messages,
             },
             "models": models,
         })

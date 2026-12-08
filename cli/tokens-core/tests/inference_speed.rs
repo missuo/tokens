@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::io::Write;
 use tokens_core::sessions::{claudecode::parse_claude_file_with_home, codex::parse_codex_file};
 use tokens_core::speed::{InferenceSpeed, Speed, SpeedSource};
-use tokens_core::{aggregate_by_date, aggregate_by_session, UnifiedMessage};
+use tokens_core::{aggregate_by_date, UnifiedMessage};
 
 fn transcript(rows: &[Value]) -> tempfile::NamedTempFile {
     let mut file = tempfile::Builder::new()
@@ -226,7 +226,6 @@ fn aggregation_keeps_speed_evidence_separate_without_splitting_the_model() {
             message
         })
         .collect();
-    let sessions = aggregate_by_session(messages.clone());
     let days = aggregate_by_date(messages);
     assert_eq!(days[0].totals.tokens, 10_000);
     assert_eq!(days[0].totals.messages, 1000);
@@ -234,19 +233,6 @@ fn aggregation_keeps_speed_evidence_separate_without_splitting_the_model() {
     assert_eq!(days[0].clients.len(), 1);
     assert_eq!(
         serde_json::to_value(&days[0].clients[0].speed_usage).unwrap(),
-        json!([
-            {"speed":"fast","source":"reported","tokens":2500,"messages":250},
-            {"speed":"fast","source":"selected","tokens":2500,"messages":250},
-            {"speed":"ultrafast","source":"selected","tokens":2500,"messages":250},
-        ])
-    );
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0].totals.tokens, 10_000);
-    assert_eq!(sessions[0].totals.messages, 1000);
-    assert_eq!(sessions[0].totals.cost, 250.0);
-    assert_eq!(sessions[0].clients.len(), 1);
-    assert_eq!(
-        serde_json::to_value(&sessions[0].clients[0].speed_usage).unwrap(),
         json!([
             {"speed":"fast","source":"reported","tokens":2500,"messages":250},
             {"speed":"fast","source":"selected","tokens":2500,"messages":250},

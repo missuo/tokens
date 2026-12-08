@@ -931,8 +931,7 @@ mod tests {
             let file = write_zstd_session(&[&row]);
             let messages = parse_dsh_file(file.path());
             assert_eq!(messages.len(), 1);
-            let days = crate::aggregator::aggregate_by_date(messages.clone());
-            let sessions = crate::aggregator::aggregate_by_session(messages);
+            let days = crate::aggregator::aggregate_by_date(messages);
             assert_eq!(days[0].totals.tokens, days[0].token_breakdown.total());
             assert_eq!(
                 days[0].totals.tokens,
@@ -941,10 +940,6 @@ mod tests {
                     .iter()
                     .map(|c| c.tokens.total())
                     .sum::<i64>()
-            );
-            assert_eq!(
-                sessions[0].totals.tokens,
-                sessions[0].token_breakdown.total()
             );
             assert_eq!(days[0].totals.tokens, 1_638_267);
         }

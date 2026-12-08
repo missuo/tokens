@@ -1,7 +1,4 @@
-use tokens_core::{
-    aggregate_by_date, canonical_model_id, normalize_model_for_grouping, TokenBreakdown,
-    UnifiedMessage,
-};
+use tokens_core::{aggregate_by_date, canonical_model_id, TokenBreakdown, UnifiedMessage};
 
 fn configure_prefixes() {
     tokens_core::model_normalization::set_prefixes_to_strip(&[
@@ -20,7 +17,6 @@ fn configured_prefixes_apply_to_any_model_family() {
         canonical_model_id("gateway-b/claude-opus-4-6"),
         "claude-opus-4-6"
     );
-    assert_eq!(normalize_model_for_grouping("gateway-a/gpt-5.4"), "gpt-5.4");
 }
 
 #[test]

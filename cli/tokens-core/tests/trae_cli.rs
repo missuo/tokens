@@ -7,7 +7,7 @@ use std::path::Path;
 
 use tokens_core::scanner::{scan_all_clients_with_scanner_settings, ScannerSettings};
 use tokens_core::{
-    parse_local_clients, parse_local_unified_messages_with_pricing_uncached, ClientId,
+    parse_local_unified_messages_with_pricing_uncached, ClientId,
     LocalParseOptions, UnifiedMessage,
 };
 
@@ -79,9 +79,6 @@ async fn trae_cli_rollouts_are_counted_under_their_own_client() {
         &ScannerSettings::default(),
     );
     assert_eq!(scan.get(ClientId::TraeCli).len(), 2);
-
-    let parsed = parse_local_clients(options(home.path(), "trae-cli")).unwrap();
-    assert_eq!(parsed.counts.get(ClientId::TraeCli), 2);
 
     let messages =
         parse_local_unified_messages_with_pricing_uncached(options(home.path(), "trae-cli"), None)
