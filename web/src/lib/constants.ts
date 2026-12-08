@@ -90,6 +90,7 @@ export const SOURCE_DISPLAY_NAMES: Record<ClientType, string> = {
   hindsight: "Hindsight",
   "craft-agent": "Craft Agent",
   qoder: "Qoder",
+  artex: "ARTEX",
   kwwk: "kwwk",
 };
 
@@ -169,6 +170,7 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   // No Qoder brand asset is committed yet; the generic mark keeps the row
   // identifiable without borrowing another product's logo.
   qoder: `${GITHUB_CDN_BASE}/client-generic.svg`,
+  artex: `${GITHUB_CDN_BASE}/client-generic.svg`,
   kwwk: `${GITHUB_CDN_BASE}/client-kwwk.png`,
 };
 
@@ -231,6 +233,7 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
   hindsight: "#0891B2",
   "craft-agent": "#F97316",
   qoder: "#2ADB5C",
+  artex: "#126A9B",
   kwwk: "#F5B800",
 };
 
@@ -289,6 +292,7 @@ export const SUPPORTED_CLIENTS: readonly ClientType[] = [
   "pi",
   "prime-agent",
   "qoder",
+  "artex",
   "qwen",
   "reasonix",
   "roocode",

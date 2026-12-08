@@ -1134,6 +1134,17 @@ define_clients!(
         headless: false,
         parse_local: true,
         submit_default: true
+    },
+    Artex = 57 => {
+        id: "artex",
+        display: "ARTEX",
+        logo: None,
+        root: PathRoot::Config,
+        relative: "artex",
+        pattern: "",
+        headless: false,
+        parse_local: true,
+        submit_default: false
     }
 );
 
@@ -1315,8 +1326,8 @@ mod tests {
     #[test]
     fn test_client_id_count() {
         // 53 upstream clients plus this fork's Craft Agent, Qoder, kwwk and
-        // TRAE CLI.
-        assert_eq!(ClientId::COUNT, 57);
+        // TRAE CLI and ARTEX.
+        assert_eq!(ClientId::COUNT, 58);
     }
 
     #[test]

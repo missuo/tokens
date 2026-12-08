@@ -3633,6 +3633,10 @@ fn parse_all_messages_streaming<S: MessageSink>(
         workbuddy_fallback_messages,
     ));
 
+    if include_all || flush_context.requested.contains(ClientId::Artex.as_str()) {
+        all_messages.extend(sessions::artex::scan(use_env_roots));
+    }
+
     if include_synthetic {
         if let Some(db_path) = &scan_result.synthetic_db {
             let outcome = load_or_parse_sqlite_source(
@@ -6540,6 +6544,16 @@ pub fn parse_local_clients(options: LocalParseOptions) -> Result<ParsedMessages,
     let jcode_count = summed_parsed_message_count(&jcode_msgs);
     counts.set(ClientId::Jcode, jcode_count);
     messages.extend(jcode_msgs);
+
+    if include_all || requested.contains(ClientId::Artex.as_str()) {
+        let artex_messages = sessions::artex::scan(options.use_env_roots);
+        let mut count = 0i32;
+        messages.extend(artex_messages.iter().map(|message| {
+            count = count.saturating_add(message.message_count);
+            unified_to_parsed(message)
+        }));
+        counts.set(ClientId::Artex, count);
+    }
 
     if include_synthetic {
         if let Some(db_path) = &scan_result.synthetic_db {
