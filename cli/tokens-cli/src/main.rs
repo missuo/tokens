@@ -87,7 +87,7 @@ enum Commands {
         #[arg(
             long,
             default_value = "clawdboard",
-            help = "Export format (currently only 'clawdboard')"
+            help = "Export format (clawdboard or ccusage)"
         )]
         format: String,
         #[arg(
@@ -2288,7 +2288,7 @@ fn run_import_command(
     // must produce a valid JSON file.
     eprintln!("\n  {}\n", t!("cli.import.title").cyan());
 
-    let contents = std::fs::read_to_string(&file)
+    let contents = commands::import::read_export(Path::new(&file))
         .map_err(|e| anyhow::anyhow!(tr!("cli.import.readFailed", file = file, error = e)))?;
     let outcome = commands::import::parse_export(&fmt, &contents)?;
     let graph = &outcome.graph;

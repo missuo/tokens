@@ -44,6 +44,7 @@ use crate::{t, tr};
 use anyhow::{bail, Context, Result};
 use chrono::NaiveDate;
 use std::collections::{BTreeMap, BTreeSet};
+use std::{fs, io, path::Path};
 use tokens_core::{
     calculate_intensities, generate_graph_result, ClientContribution, ClientId, DailyContribution,
     DailyTotals, GraphResult, TokenBreakdown,
@@ -94,6 +95,37 @@ pub struct ImportOutcome {
     /// under, rather than to whichever listed agent the model family matched.
     /// Surfaced so the caller can say which of the two the numbers came from.
     pub agent_attributed_rows: usize,
+}
+
+pub(crate) fn read_export(path: &Path) -> io::Result<String> {
+    let bytes = fs::read(path)?;
+    let decode_unit: fn([u8; 2]) -> u16 = match bytes.as_slice() {
+        [0xff, 0xfe, ..] => u16::from_le_bytes,
+        [0xfe, 0xff, ..] => u16::from_be_bytes,
+        _ => {
+            let mut text = String::from_utf8(bytes).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "stream did not contain valid UTF-8",
+                )
+            })?;
+            if text.starts_with('\u{feff}') {
+                text.remove(0);
+            }
+            return Ok(text);
+        }
+    };
+
+    let (units, remainder) = bytes[2..].as_chunks();
+    if !remainder.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "incomplete UTF-16 code unit",
+        ));
+    }
+    char::decode_utf16(units.iter().copied().map(decode_unit))
+        .map(|result| result.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)))
+        .collect()
 }
 
 /// Parse an export of the given `format` into normalized tokens data.
@@ -1177,6 +1209,30 @@ mod tests {
         }
       ]
     }"#;
+
+    #[test]
+    fn reads_export_in_supported_encodings() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let with_bom = format!("\u{feff}{SAMPLE}");
+        let utf16_le: Vec<_> = with_bom.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let utf16_be: Vec<_> = with_bom.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        for bytes in [SAMPLE.as_bytes(), with_bom.as_bytes(), &utf16_le, &utf16_be] {
+            fs::write(file.path(), bytes).unwrap();
+            assert_eq!(read_export(file.path()).unwrap(), SAMPLE);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_export_encoding() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        for bytes in [b"\xff".as_slice(), b"\xff\xfe\x00", b"\xff\xfe\x00\xd8"] {
+            fs::write(file.path(), bytes).unwrap();
+            assert_eq!(
+                read_export(file.path()).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
 
     #[test]
     fn extreme_token_counts_saturate_without_panicking() {

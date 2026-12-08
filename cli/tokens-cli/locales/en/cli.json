@@ -170,7 +170,7 @@
   "cli.import.dryRun": "\n  Dry run - not emitting normalized JSON.\n",
   "cli.import.dry_run.help": "Parse and summarize only; do not emit normalized JSON",
   "cli.import.file.help": "Path to the export file to import",
-  "cli.import.format.help": "Export format (currently only 'clawdboard')",
+  "cli.import.format.help": "Export format (clawdboard or ccusage)",
   "cli.import.futureDated": "\n  Warning: {count} row(s) are dated in the future. The submit endpoint rejects dates too far ahead, so these rows would be rejected if ever uploaded.",
   "cli.import.importedData": "  Imported data:",
   "cli.import.models": "    Models: {count}",
