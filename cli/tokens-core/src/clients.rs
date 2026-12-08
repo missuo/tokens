@@ -1163,6 +1163,21 @@ define_clients!(
         // Org-wide UTC day/model aggregates overlap the same BYOK usage Droid
         // already logs locally, so submission is explicit opt-in only.
         submit_default: false
+    },
+    // Devin Cloud sessions leave no token record on the user's machine.
+    // `tokens devin-cloud sync` caches exact token rows from the Analytics
+    // API for teams whose billing strategy exposes them.
+    DevinCloud = 59 => {
+        id: "devin-cloud",
+        display: "Devin Cloud",
+        logo: None,
+        root: PathRoot::Config,
+        relative: "devin-cloud-cache",
+        pattern: "usage*.json",
+        headless: false,
+        parse_local: true,
+        // Analytics can include the whole team; public submission is opt-in.
+        submit_default: false
     }
 );
 
@@ -1314,14 +1329,27 @@ mod tests {
     #[test]
     fn test_client_id_count() {
         // 53 upstream clients plus this fork's Craft Agent, Qoder, kwwk,
-        // TRAE CLI, ARTEX, and Factory Cloud.
-        assert_eq!(ClientId::COUNT, 59);
+        // TRAE CLI, ARTEX, Factory Cloud, and Devin Cloud.
+        assert_eq!(ClientId::COUNT, 60);
     }
 
     #[test]
     fn test_artex_client_registered_as_opt_in_source() {
         let client = ClientId::from_str("artex").expect("artex client should be registered");
         assert_eq!(client.display_name(), "ARTEX");
+        assert!(client.data().parse_local);
+        assert!(!client.data().submit_default);
+        assert!(!client.data().headless);
+    }
+
+    #[test]
+    fn test_devin_cloud_client_registered_as_opt_in_source() {
+        let client =
+            ClientId::from_str("devin-cloud").expect("devin-cloud client should be registered");
+        assert_eq!(client.display_name(), "Devin Cloud");
+        assert_eq!(client.data().root, PathRoot::Config);
+        assert_eq!(client.data().relative_path, "devin-cloud-cache");
+        assert_eq!(client.data().pattern, "usage*.json");
         assert!(client.data().parse_local);
         assert!(!client.data().submit_default);
         assert!(!client.data().headless);

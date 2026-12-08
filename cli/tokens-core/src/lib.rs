@@ -1619,6 +1619,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
     };
     let include_devin_cli = include_synthetic || clients.iter().any(|c| c == "devin-cli");
     let include_devin_desktop = include_synthetic || clients.iter().any(|c| c == "devin-desktop");
+    let include_devin_cloud = include_all || clients.iter().any(|c| c == "devin-cloud");
     // Freebuff and Codebuff share the manicode scan bucket in the scanner (the
     // two parsers partition the same file set). Each product parses and counts
     // only when it was actually requested, so a codebuff-only filter cannot
@@ -3010,7 +3011,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
     // be configured through scanner extra roots, so parse and dedupe all of
     // them instead of silently ignoring non-default databases.
     let mut devin_cli_session_ids: HashSet<String> = HashSet::new();
-    if include_devin_cli {
+    if include_devin_cli || include_devin_cloud {
         let devin_cli_outcomes: Vec<CachedParseOutcome> = scan_result
             .devin_dbs
             .par_iter()
@@ -3032,7 +3033,9 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 .filter(|message| should_keep_deduped_message(&mut devin_cli_seen, message))
             {
                 devin_cli_session_ids.insert(message.session_id.clone());
-                all_messages.push(message);
+                if include_devin_cli {
+                    all_messages.push(message);
+                }
             }
             if let Some(entry) = outcome.cache_entry {
                 source_cache.insert(entry);
@@ -3176,10 +3179,12 @@ fn parse_all_messages_streaming<S: MessageSink>(
         }
     }
 
+    let mut devin_local_session_ids = devin_cli_session_ids.clone();
+
     // Devin Desktop ACP file names are unrelated to the CLI database session
     // ids. Resolve their session titles through the database so the CLI can
     // take precedence only when both sources really describe one session.
-    if include_devin_desktop {
+    if include_devin_desktop || include_devin_cloud {
         // Lookups are constructed only for cache misses. Key them by the
         // post-validation database snapshot so parallel misses that observe
         // different SQLite states never share stale metadata; identical
@@ -3229,11 +3234,46 @@ fn parse_all_messages_streaming<S: MessageSink>(
             })
             .collect();
         for outcome in devin_desktop_outcomes {
+            for message in outcome.messages {
+                let session_id = message.session_id.clone();
+                let cli_already_has_session = devin_cli_session_ids.contains(&session_id);
+                devin_local_session_ids.insert(session_id);
+                if include_devin_desktop && !cli_already_has_session {
+                    all_messages.push(message);
+                }
+            }
+            if let Some(entry) = outcome.cache_entry {
+                source_cache.insert(entry);
+            }
+        }
+    }
+
+    // Devin Cloud reports the same sessions as the local Devin products when
+    // they are connected to one account. Local records are exact per-response
+    // usage, so they win; cloud rows remain only for sessions no local source
+    // recorded. Rows carrying only ACU/credits never parse into token messages.
+    if include_devin_cloud {
+        let devin_cloud_outcomes: Vec<CachedParseOutcome> = scan_result
+            .get(ClientId::DevinCloud)
+            .par_iter()
+            .map(|path| {
+                load_or_parse_source(
+                    message_cache::CacheIdentity::for_client(ClientId::DevinCloud),
+                    path,
+                    &source_cache,
+                    pricing,
+                    sessions::devin_cloud::parse_devin_cloud_file,
+                )
+            })
+            .collect();
+        let mut devin_cloud_seen = HashSet::new();
+        for outcome in devin_cloud_outcomes {
             all_messages.extend(
                 outcome
                     .messages
                     .into_iter()
-                    .filter(|message| !devin_cli_session_ids.contains(&message.session_id)),
+                    .filter(|message| !devin_local_session_ids.contains(&message.session_id))
+                    .filter(|message| should_keep_deduped_message(&mut devin_cloud_seen, message)),
             );
             if let Some(entry) = outcome.cache_entry {
                 source_cache.insert(entry);
@@ -4860,18 +4900,9 @@ mod tests {
             "claude-sonnet-4"
         );
 
-        assert_eq!(
-            canonical_model_id("claude-opus-4.5"),
-            "claude-opus-4-5"
-        );
-        assert_eq!(
-            canonical_model_id("claude-sonnet-4.5"),
-            "claude-sonnet-4-5"
-        );
-        assert_eq!(
-            canonical_model_id("claude-opus-4.6"),
-            "claude-opus-4-6"
-        );
+        assert_eq!(canonical_model_id("claude-opus-4.5"), "claude-opus-4-5");
+        assert_eq!(canonical_model_id("claude-sonnet-4.5"), "claude-sonnet-4-5");
+        assert_eq!(canonical_model_id("claude-opus-4.6"), "claude-opus-4-6");
         assert_eq!(
             canonical_model_id("anthropic/claude-4-6-sonnet"),
             "claude-sonnet-4-6"
@@ -4899,14 +4930,8 @@ mod tests {
             canonical_model_id("claude-sonnet-4.5(high)"),
             "claude-sonnet-4-5"
         );
-        assert_eq!(
-            canonical_model_id("gemini-3-pro(auto)"),
-            "gemini-3-pro"
-        );
-        assert_eq!(
-            canonical_model_id("gemini-2.5-pro"),
-            "gemini-2.5-pro"
-        );
+        assert_eq!(canonical_model_id("gemini-3-pro(auto)"), "gemini-3-pro");
+        assert_eq!(canonical_model_id("gemini-2.5-pro"), "gemini-2.5-pro");
 
         assert_eq!(
             canonical_model_id("claude-opus-4-5-high"),
@@ -4921,10 +4946,7 @@ mod tests {
             "claude-sonnet-4-5-high"
         );
 
-        assert_eq!(
-            canonical_model_id("claude-4-sonnet"),
-            "claude-4-sonnet"
-        );
+        assert_eq!(canonical_model_id("claude-4-sonnet"), "claude-4-sonnet");
         assert_eq!(
             canonical_model_id("claude-4-opus-thinking"),
             "claude-4-opus-thinking"

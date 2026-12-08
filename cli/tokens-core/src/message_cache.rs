@@ -197,10 +197,7 @@ fn warn_cache_failure_once_in(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(context)
     {
-        eprintln!(
-            "tokens: warning: {context} ({}): {error}",
-            path.display()
-        );
+        eprintln!("tokens: warning: {context} ({}): {error}", path.display());
     }
 }
 
@@ -1345,6 +1342,8 @@ fn parser_version(client: ClientId) -> u32 {
         // Desktop v1 parsed a non-ACP shape and did not track its CLI title
         // lookup; its timestamp handling is unaffected by the #890 follow-up.
         ClientId::DevinDesktop => 2,
+        // v1: exact daily token rows cached from the Devin Cloud Analytics API.
+        ClientId::DevinCloud => 1,
         // WARNING — bumping this discards data that is not recoverable by
         // re-parsing. Claude Code rewrites a transcript in place on
         // resume/compact, and since #994 a Claude entry deliberately carries

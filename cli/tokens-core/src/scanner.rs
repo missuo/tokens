@@ -355,8 +355,7 @@ pub fn headless_roots_with_env_strategy(home_dir: &str, use_env_roots: bool) -> 
         // An empty override would be a root every path starts with, and joining
         // it would resolve client directories against the working directory, so
         // treat it as unset like the other directory overrides.
-        if let Some(path) =
-            std::env::var_os("TOKENS_HEADLESS_DIR").filter(|path| !path.is_empty())
+        if let Some(path) = std::env::var_os("TOKENS_HEADLESS_DIR").filter(|path| !path.is_empty())
         {
             return vec![PathBuf::from(path)];
         }
@@ -470,7 +469,10 @@ pub fn scan_directory(root: &str, pattern: &str) -> Vec<PathBuf> {
         .filter_entry(|e| {
             if kwwk_sessions && e.depth() > 0 && e.file_type().is_dir() {
                 let name = e.file_name().to_string_lossy();
-                return !matches!(name.as_ref(), "node_modules" | ".git" | ".build" | "Pods" | "DerivedData");
+                return !matches!(
+                    name.as_ref(),
+                    "node_modules" | ".git" | ".build" | "Pods" | "DerivedData"
+                );
             }
             if !prune_extension_siblings || !e.file_type().is_dir() {
                 return true;
@@ -2274,7 +2276,7 @@ fn scan_all_clients_with_env_strategy_inner(
     let include_all = clients.is_empty();
     let include_synthetic = include_all || clients.iter().any(|s| s == "synthetic");
 
-    let enabled: HashSet<ClientId> = if include_all || include_synthetic {
+    let mut enabled: HashSet<ClientId> = if include_all || include_synthetic {
         ClientId::iter().collect()
     } else {
         clients
@@ -2293,6 +2295,13 @@ fn scan_all_clients_with_env_strategy_inner(
             })
             .collect()
     };
+    // A cloud-only scan still needs the local Devin sources as lookup inputs:
+    // exact cloud rows for sessions already recorded locally are duplicate
+    // copies and are dropped in the parse lanes.
+    if enabled.contains(&ClientId::DevinCloud) {
+        enabled.insert(ClientId::DevinCli);
+        enabled.insert(ClientId::DevinDesktop);
+    }
 
     // Desktop ACP filenames need Devin CLI database titles to recover their
     // session/model/workspace metadata. Treat configured CLI roots as lookup
@@ -4463,7 +4472,10 @@ mod tests {
         assert_eq!(found, expected);
 
         // Pointing straight at one task's session directory works too.
-        assert_eq!(scan_directory(live.to_str().unwrap(), "kwwk-session"), vec![session]);
+        assert_eq!(
+            scan_directory(live.to_str().unwrap(), "kwwk-session"),
+            vec![session]
+        );
     }
 
     #[test]
