@@ -1217,12 +1217,13 @@ const SHARED_PARSER_FAMILIES: &[SharedParserFamily] = &[
     SharedParserFamily {
         // CodeBuddy and WorkBuddy parse their detailed JSONL transcripts
         // and extension logs through the shared `tencent_buddy` module.
-        // Neither carries independent invalidation history. (WorkBuddy's
-        // aggregate-DB fallback lives in `workbuddy.rs` itself; a change
-        // scoped to it belongs in a WorkBuddy offset, not the base.)
+        // WorkBuddy carries +1: v2 adds copy-aware dedup keys for copied
+        // provider calls. (WorkBuddy's aggregate-DB fallback lives in
+        // `workbuddy.rs` itself; a change scoped to it belongs in a WorkBuddy
+        // offset, not the base.)
         name: "tencent buddy",
         base: crate::sessions::tencent_buddy::TENCENT_BUDDY_PARSER_BASE_VERSION,
-        members: &[(ClientId::CodeBuddy, 0), (ClientId::WorkBuddy, 0)],
+        members: &[(ClientId::CodeBuddy, 0), (ClientId::WorkBuddy, 1)],
     },
     SharedParserFamily {
         // Codebuff and Freebuff read the same `chat-messages.json` shape;
@@ -5187,7 +5188,7 @@ mod tests {
             ),
             (
                 "tencent buddy",
-                &[(ClientId::CodeBuddy, 0), (ClientId::WorkBuddy, 0)],
+                &[(ClientId::CodeBuddy, 0), (ClientId::WorkBuddy, 1)],
             ),
             (
                 "codebuff chat",
