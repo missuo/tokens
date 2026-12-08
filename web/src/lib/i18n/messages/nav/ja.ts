@@ -6,6 +6,7 @@ const messages = {
   docs: "ドキュメント",
   profile: "プロフィール",
   yourProfile: "あなたのプロフィール",
+  wrapped2026: "2026 年間まとめ",
   settings: "設定",
   signIn: "サインイン",
   signOut: "サインアウト",

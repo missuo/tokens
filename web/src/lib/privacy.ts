@@ -142,6 +142,7 @@ export function revalidateUserVisibility(username: string): void {
     revalidateTag(`embed-user:${usernameCacheKey}:cost`, "max");
     revalidateTag(`embed-contrib:${usernameCacheKey}`, "max");
     revalidateTag(`embed-today:${usernameCacheKey}`, "max");
+    revalidateTag(`wrapped:${usernameCacheKey}`, "max");
 
     revalidatePath("/leaderboard");
     revalidateUsernamePaths(username);

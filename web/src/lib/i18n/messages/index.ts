@@ -12,6 +12,7 @@ import shameEn from "./shame/en";
 import docsEn from "./docs/en";
 import legalEn from "./legal/en";
 import ogEn from "./og/en";
+import wrappedEn from "./wrapped/en";
 
 import commonZh from "./common/zh-CN";
 import navZh from "./nav/zh-CN";
@@ -25,6 +26,7 @@ import shameZh from "./shame/zh-CN";
 import docsZh from "./docs/zh-CN";
 import legalZh from "./legal/zh-CN";
 import ogZh from "./og/zh-CN";
+import wrappedZh from "./wrapped/zh-CN";
 
 import commonJa from "./common/ja";
 import navJa from "./nav/ja";
@@ -38,6 +40,7 @@ import shameJa from "./shame/ja";
 import docsJa from "./docs/ja";
 import legalJa from "./legal/ja";
 import ogJa from "./og/ja";
+import wrappedJa from "./wrapped/ja";
 
 /**
  * English is the source catalogue. Every other locale is typed as a deep
@@ -62,6 +65,7 @@ export type Messages = {
   docs: typeof docsEn;
   legal: typeof legalEn;
   og: typeof ogEn;
+  wrapped: typeof wrappedEn;
 };
 
 export type DeepPartial<T> = {
@@ -81,6 +85,7 @@ const EN: Messages = {
   docs: docsEn,
   legal: legalEn,
   og: ogEn,
+  wrapped: wrappedEn,
 };
 
 /**
@@ -103,6 +108,7 @@ const PARTIALS: Record<Locale, DeepPartial<Messages>> = {
     docs: docsZh,
     legal: legalZh,
     og: ogZh,
+    wrapped: wrappedZh,
   },
   ja: {
     common: commonJa,
@@ -117,6 +123,7 @@ const PARTIALS: Record<Locale, DeepPartial<Messages>> = {
     docs: docsJa,
     legal: legalJa,
     og: ogJa,
+    wrapped: wrappedJa,
   },
 };
 

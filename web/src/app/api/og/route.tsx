@@ -6,6 +6,7 @@ import { resolveMessages } from "@/lib/i18n/messages";
 import { createTranslator, type Translator } from "@/lib/i18n/translate";
 import { OG_FONT_SOURCES } from "@/lib/og/fonts.generated";
 import { decodeOgActivity, OG_ACTIVITY_WEEKS } from "@/lib/og/ogImage";
+import { decodeWrappedMonths } from "@/lib/wrapped/compute";
 
 /**
  * Open Graph card renderer.
@@ -417,6 +418,311 @@ function ProfileCard({
   );
 }
 
+const NAVY_BG = "#0D1729";
+const NAVY_CARD = "#13223D";
+const NAVY_BORDER = "#243A5E";
+const NAVY_INK = "#F8FAFC";
+const NAVY_MUTED = "#94A3B8";
+const NAVY_ACCENT = "#60A5FA";
+const CACHE_GOLD = "#F4B740";
+
+function WrappedLogoTile({ client, size = 40 }: { client: string; size?: number }) {
+  const logo = getEmbedClientLogo(client);
+  if (!logo) return null;
+  const fill = /\bfill=/.test(logo.rootAttrs) ? "" : ` fill="${NAVY_INK}"`;
+  const rootAttrs = logo.mono
+    ? logo.rootAttrs.replaceAll("currentColor", NAVY_INK)
+    : logo.rootAttrs;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="${logo.viewBox}"${rootAttrs ? ` ${rootAttrs}` : ""}${fill}>${logo.body.replaceAll("currentColor", NAVY_INK)}</svg>`;
+  const uri = `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}`;
+  const pad = Math.round(size * 0.22);
+  return (
+    <div
+      style={{
+        width: size,
+        height: size,
+        borderRadius: 10,
+        background: NAVY_CARD,
+        border: `1px solid ${NAVY_BORDER}`,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={uri} width={size - pad * 2} height={size - pad * 2} alt="" />
+    </div>
+  );
+}
+
+function WrappedCard({
+  name,
+  handle,
+  avatar,
+  persona,
+  stats,
+  months,
+  clients,
+  locale,
+  t,
+}: {
+  name: string;
+  handle: string;
+  avatar: string | null;
+  persona: string | null;
+  stats: Array<{ label: string; value: string; accent?: "gold" | "cobalt" }>;
+  months: number[] | null;
+  clients: string[];
+  locale: Locale;
+  t: Translator;
+}) {
+  const isCjk = locale !== DEFAULT_LOCALE;
+  const monoFont = isCjk ? `${MONO}, ${CJK}` : MONO;
+  const monthLetters = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"];
+  const bars = months ?? [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  const peak = Math.max(...bars, 1);
+  const peakIdx = bars.indexOf(peak);
+
+  return (
+    <div
+      style={{
+        width: "100%",
+        height: "100%",
+        padding: "48px 56px 44px",
+        display: "flex",
+        flexDirection: "column",
+        justifyContent: "space-between",
+        position: "relative",
+      }}
+    >
+      {/* Top bar: brand mark + 2026 badge */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          <Mark size={40} />
+          <span style={{ fontSize: 28, fontWeight: 600, letterSpacing: -0.7, color: NAVY_INK }}>
+            Tokens
+          </span>
+        </div>
+
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 10,
+            padding: "8px 18px",
+            borderRadius: 999,
+            background: "rgba(244, 183, 64, 0.12)",
+            border: "1px solid rgba(244, 183, 64, 0.35)",
+          }}
+        >
+          <div
+            style={{
+              width: 8,
+              height: 8,
+              borderRadius: 999,
+              background: CACHE_GOLD,
+              display: "flex",
+            }}
+          />
+          <span
+            style={{
+              fontFamily: isCjk ? `${SANS}, ${CJK}` : MONO,
+              fontSize: 16,
+              fontWeight: 600,
+              letterSpacing: isCjk ? 0.5 : 1.4,
+              color: CACHE_GOLD,
+            }}
+          >
+            {t("og.wrapped.badge")}
+          </span>
+        </div>
+      </div>
+
+      {/* Identity + persona + top clients */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 24 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 24, minWidth: 0, flex: 1 }}>
+          {avatar && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={avatar}
+              width={86}
+              height={86}
+              alt=""
+              style={{
+                borderRadius: 999,
+                border: `2px solid ${NAVY_BORDER}`,
+              }}
+            />
+          )}
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+              <span
+                style={{
+                  fontSize: 44,
+                  fontWeight: 600,
+                  letterSpacing: -1.4,
+                  lineHeight: 1.05,
+                  color: NAVY_INK,
+                }}
+              >
+                {name}
+              </span>
+              {persona && (
+                <span
+                  style={{
+                    fontSize: 18,
+                    fontWeight: 500,
+                    color: "#BFDBFE",
+                    background: "rgba(96, 165, 250, 0.14)",
+                    border: "1px solid rgba(96, 165, 250, 0.35)",
+                    padding: "6px 14px",
+                    borderRadius: 999,
+                  }}
+                >
+                  {persona}
+                </span>
+              )}
+            </div>
+            <span style={{ fontFamily: MONO, fontSize: 21, color: NAVY_MUTED }}>
+              @{handle}
+            </span>
+          </div>
+        </div>
+
+        {clients.length > 0 && (
+          <div style={{ display: "flex", gap: 8 }}>
+            {clients.map((client) => (
+              <WrappedLogoTile key={client} client={client} size={44} />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 4 Hero Stat Tiles */}
+      <div style={{ display: "flex", gap: 16 }}>
+        {stats.map((stat) => (
+          <div
+            key={stat.label}
+            style={{
+              flex: 1,
+              background: NAVY_CARD,
+              border: `1px solid ${NAVY_BORDER}`,
+              borderRadius: 16,
+              padding: "20px 24px",
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+            }}
+          >
+            <span
+              style={{
+                fontSize: 15,
+                fontWeight: 600,
+                letterSpacing: 1.2,
+                color: NAVY_MUTED,
+              }}
+            >
+              {stat.label}
+            </span>
+            <span
+              style={{
+                fontFamily: monoFont,
+                fontSize: 38,
+                fontWeight: 600,
+                letterSpacing: isCjk ? -0.4 : -1.2,
+                color:
+                  stat.accent === "gold"
+                    ? CACHE_GOLD
+                    : stat.accent === "cobalt"
+                      ? NAVY_ACCENT
+                      : NAVY_INK,
+              }}
+            >
+              {stat.value}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      {/* Bottom 12-month telemetry strip + canonical URL */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "flex-end",
+          justifyContent: "space-between",
+          gap: 32,
+          paddingTop: 4,
+        }}
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <span style={{ fontSize: 17, fontWeight: 500, color: NAVY_MUTED }}>
+            {t("og.wrapped.monthly")}
+          </span>
+          <div style={{ display: "flex", alignItems: "flex-end", gap: 10, height: 66 }}>
+            {bars.map((val, idx) => {
+              const h = val <= 0 ? 5 : Math.max(10, Math.round((val / 9) * 52));
+              const isPeak = val > 0 && idx === peakIdx;
+              return (
+                <div
+                  key={idx}
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    gap: 6,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 24,
+                      height: h,
+                      borderRadius: 4,
+                      background:
+                        val <= 0
+                          ? "rgba(148, 163, 184, 0.18)"
+                          : isPeak
+                            ? CACHE_GOLD
+                            : NAVY_ACCENT,
+                      display: "flex",
+                    }}
+                  />
+                  <span
+                    style={{
+                      fontFamily: MONO,
+                      fontSize: 12,
+                      color: isPeak ? CACHE_GOLD : NAVY_MUTED,
+                    }}
+                  >
+                    {monthLetters[idx]}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6 }}>
+          <span
+            style={{
+              fontFamily: MONO,
+              fontSize: 42,
+              fontWeight: 600,
+              letterSpacing: -1.5,
+              color: "rgba(248, 250, 252, 0.16)",
+              lineHeight: 0.9,
+            }}
+          >
+            2026
+          </span>
+          <span style={{ fontFamily: MONO, fontSize: 18, color: NAVY_MUTED }}>
+            tokens.ci/u/{handle}/wrapped/2026
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
 
@@ -434,9 +740,119 @@ export async function GET(request: Request) {
   const locale: Locale = isLocale(requestedLocale) ? requestedLocale : DEFAULT_LOCALE;
   const t = createTranslator(locale, resolveMessages(locale));
 
+  const mode = searchParams.get("mode");
   const title = searchParams.get("title")?.slice(0, 60) || null;
   const subtitle = searchParams.get("subtitle")?.slice(0, 120) || null;
   const handle = (searchParams.get("handle") || "").slice(0, 40);
+
+  if (mode === "wrapped" && handle) {
+    const tokens = searchParams.get("tokens");
+    const cost = searchParams.get("cost");
+    const days = searchParams.get("days");
+    const topPct = searchParams.get("topPct");
+    const streak = searchParams.get("streak");
+    const persona = searchParams.get("persona")?.slice(0, 40) || null;
+    const activeDays = days && /^\d+$/.test(days) ? Number(days) : 0;
+
+    const stats: Array<{ label: string; value: string; accent?: "gold" | "cobalt" }> = [
+      {
+        label: t("og.labels.tokens"),
+        value: tokens ? formatNumber(Number(tokens), true, locale) : "0",
+        accent: "cobalt",
+      },
+      {
+        label: t("og.labels.spent"),
+        value: cost ? formatCurrency(Number(cost), true, locale) : "$0",
+      },
+      {
+        label: t("og.labels.activeDays"),
+        value: formatNumber(activeDays, false, locale),
+      },
+    ];
+
+    if (topPct && /^\d+$/.test(topPct)) {
+      stats.push({
+        label: t("og.labels.topPercent"),
+        value: t("og.wrapped.topPercent", { percent: Number(topPct) }),
+        accent: "gold",
+      });
+    } else if (streak && /^\d+$/.test(streak) && Number(streak) > 0) {
+      stats.push({
+        label: t("og.labels.streak"),
+        value: t("og.wrapped.streakDays", { days: Number(streak) }),
+        accent: "gold",
+      });
+    }
+
+    const clients = (searchParams.get("clients") || "")
+      .split(",")
+      .filter((client) => getEmbedClientLogo(client))
+      .slice(0, 4);
+
+    return new ImageResponse(
+      (
+        <div
+          style={{
+            width: "100%",
+            height: "100%",
+            display: "flex",
+            position: "relative",
+            background: NAVY_BG,
+            color: NAVY_INK,
+            fontFamily: locale === DEFAULT_LOCALE ? SANS : `${SANS}, ${CJK}`,
+          }}
+        >
+          <div
+            style={{
+              position: "absolute",
+              top: -320,
+              right: -180,
+              width: 820,
+              height: 820,
+              borderRadius: 999,
+              display: "flex",
+              background:
+                "radial-gradient(circle, rgba(47,111,219,0.34) 0%, rgba(47,111,219,0) 64%)",
+            }}
+          />
+          <div
+            style={{
+              position: "absolute",
+              bottom: -340,
+              left: -140,
+              width: 680,
+              height: 680,
+              borderRadius: 999,
+              display: "flex",
+              background:
+                "radial-gradient(circle, rgba(244,183,64,0.16) 0%, rgba(244,183,64,0) 65%)",
+            }}
+          />
+          <WrappedCard
+            name={title ?? handle}
+            handle={handle}
+            avatar={safeAvatarUrl(searchParams.get("avatar"))}
+            persona={persona}
+            stats={stats}
+            months={decodeWrappedMonths(searchParams.get("months"))}
+            clients={clients}
+            locale={locale}
+            t={t}
+          />
+        </div>
+      ),
+      {
+        width: 1200,
+        height: 630,
+        fonts: loadFonts(),
+        headers: {
+          "Cache-Control":
+            "public, max-age=3600, s-maxage=31536000, stale-while-revalidate=604800, immutable",
+          Vary: "Accept-Encoding",
+        },
+      },
+    );
+  }
 
   let card: React.ReactElement;
   if (handle) {

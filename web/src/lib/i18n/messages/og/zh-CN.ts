@@ -18,6 +18,14 @@ const messages = {
     spent: "花费",
     rank: "排名",
     activeDays: "活跃天数",
+    topPercent: "年度排位",
+    streak: "最长连击",
+  },
+  wrapped: {
+    badge: "2026 年度总结",
+    monthly: "2026 月度节奏",
+    topPercent: "前 {percent}%",
+    streakDays: "{days} 天",
   },
 };
 

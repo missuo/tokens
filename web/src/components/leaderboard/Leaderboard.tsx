@@ -37,6 +37,7 @@ import {
 } from "@/lib/leaderboard/searchDirectives";
 import type { LeaderboardData, LeaderboardUser, Period } from "@/lib/leaderboard/types";
 import { toLocalDateString } from "@/lib/leaderboard/dateRange";
+import { LeaderboardWrappedBanner } from "@/components/wrapped/WrappedBanner";
 
 interface SessionUser {
   id: string;
@@ -519,6 +520,8 @@ export default function Leaderboard({
         title={t("leaderboard.title")}
         description={t("leaderboard.description")}
       />
+
+      <LeaderboardWrappedBanner me={me} className="mb-8" />
 
       {/* The rank card exists only when there is a rank to put in it. A signed
           out visitor has no standing to report, and a bare em dash reads as a

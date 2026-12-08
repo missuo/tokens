@@ -19,6 +19,14 @@ const messages = {
     spent: "費用",
     rank: "順位",
     activeDays: "アクティブ日数",
+    topPercent: "年間順位",
+    streak: "最長連続",
+  },
+  wrapped: {
+    badge: "2026 年間まとめ",
+    monthly: "2026 月別推移",
+    topPercent: "上位 {percent}%",
+    streakDays: "{days} 日",
   },
 };
 
