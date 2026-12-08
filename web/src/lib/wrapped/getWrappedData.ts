@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { unstable_cache } from "next/cache";
-import { and, eq, gte, lte, sql } from "drizzle-orm";
-import { db, dailyBreakdown, submissions, users } from "@/lib/db";
+import { and, desc, eq, gte, lte, sql } from "drizzle-orm";
+import { db, dailyBreakdown, submissions, submittedDevices, users } from "@/lib/db";
+import { parseCloudDeviceKey } from "@/lib/devices/cloud";
 import {
   AmbiguousUsernameError,
   USERNAME_LOOKUP_LIMIT,
@@ -163,7 +164,7 @@ export async function getWrappedResponse(
     const start = `${year}-01-01`;
     const end = `${year}-12-31`;
 
-    const [dailyRows, rankings] = await Promise.all([
+    const [dailyRows, rankings, deviceRows, submissionMeta] = await Promise.all([
       db
         .select({
           date: dailyBreakdown.date,
@@ -188,7 +189,32 @@ export async function getWrappedResponse(
       user.isPrivate
         ? Promise.resolve(new Map<string, { rank: number; totalUsers: number }>())
         : getWrappedYearRankings(year, refresh.cacheBucket),
+
+      db
+        .select({ deviceKey: submittedDevices.deviceKey })
+        .from(submittedDevices)
+        .where(eq(submittedDevices.userId, user.id)),
+
+      db
+        .select({ mcpServers: submissions.mcpServers })
+        .from(submissions)
+        .where(eq(submissions.userId, user.id))
+        .orderBy(desc(submissions.updatedAt))
+        .limit(1),
     ]);
+
+    let machineCount = 0;
+    let cloudSessionCount = 0;
+    for (const row of deviceRows) {
+      if (parseCloudDeviceKey(row.deviceKey)) {
+        cloudSessionCount += 1;
+      } else {
+        machineCount += 1;
+      }
+    }
+    const mcpServers = Array.isArray(submissionMeta[0]?.mcpServers)
+      ? submissionMeta[0].mcpServers.filter((name): name is string => typeof name === "string" && name.trim().length > 0)
+      : [];
 
     const standing = rankings.get(user.id) ?? null;
     const report: WrappedReport = computeWrappedReport({
@@ -205,6 +231,11 @@ export async function getWrappedResponse(
         isPrivate: user.isPrivate,
       },
       standing,
+      ecosystem: {
+        machineCount,
+        cloudSessionCount,
+        mcpServers,
+      },
       rows: dailyRows as RawWrappedDailyRow[],
     });
 
