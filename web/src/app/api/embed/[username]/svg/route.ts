@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { canonicalUrl } from "@/lib/canonicalUrl";
 import {
   getUserEmbedStats,
   getUserEmbedContributions,
@@ -188,8 +189,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       : undefined;
 
     if (data.user.username !== username) {
-      const redirectUrl = new URL(request.url);
-      redirectUrl.pathname = `/api/embed/${data.user.username}/svg`;
+      const redirectUrl = canonicalUrl(request, `/api/embed/${data.user.username}/svg`);
       return NextResponse.redirect(redirectUrl, 308);
     }
 
