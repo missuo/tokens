@@ -13,6 +13,7 @@ export const SUPPORTED_CLIENT_TYPES = [
   "codebuff",
   "freebuff",
   "droid",
+  "factory-cloud",
   "openclaw",
   "hermes",
   "pi",

@@ -5,6 +5,8 @@ mod cloud;
 mod commands;
 mod cursor;
 mod device;
+mod factory_auth;
+mod factory_cloud;
 mod hindsight;
 mod i18n;
 mod paths;
@@ -176,6 +178,11 @@ enum Commands {
     Warp {
         #[command(subcommand)]
         subcommand: WarpSubcommand,
+    },
+    #[command(about = "Factory Cloud aggregate usage integration commands")]
+    FactoryCloud {
+        #[command(subcommand)]
+        subcommand: FactoryCloudSubcommand,
     },
     #[command(about = "Amp thread sync commands (ampcode.com)")]
     Amp {
@@ -391,6 +398,32 @@ enum HindsightSubcommand {
         token: Option<String>,
         #[arg(long, help = "Output as JSON")]
         json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum FactoryCloudSubcommand {
+    #[command(about = "Save a Factory Analytics API key")]
+    Login,
+    #[command(about = "Remove cached Factory Cloud credentials")]
+    Logout {
+        #[arg(long, help = "Also delete cached Factory Cloud aggregate usage")]
+        purge_cache: bool,
+    },
+    #[command(about = "Show Factory Cloud aggregate sync status")]
+    Status {
+        #[arg(long, help = "Output as JSON")]
+        json: bool,
+    },
+    #[command(about = "Sync Factory Cloud aggregate usage into local cache")]
+    Sync {
+        #[arg(long, help = "Output as JSON")]
+        json: bool,
+        #[arg(
+            long,
+            help = "Fetch the whole available history instead of the rolling refresh window"
+        )]
+        full: bool,
     },
 }
 
@@ -736,6 +769,7 @@ fn main() -> Result<()> {
         Some(Commands::Codex { subcommand }) => run_codex_command(subcommand),
         Some(Commands::Trae { subcommand }) => run_trae_command(subcommand),
         Some(Commands::Warp { subcommand }) => run_warp_command(subcommand),
+        Some(Commands::FactoryCloud { subcommand }) => run_factory_cloud_command(subcommand),
         Some(Commands::Amp { subcommand }) => run_amp_command(subcommand),
         Some(Commands::Hindsight { subcommand }) => run_hindsight_command(subcommand),
         Some(Commands::DeleteSubmittedData) => run_delete_data_command(),
@@ -793,6 +827,8 @@ pub enum ClientFilter {
     #[value(name = "trae")]
     Trae,
     Warp,
+    #[value(name = "factory-cloud")]
+    FactoryCloud,
     Cline,
     #[value(name = "9router")]
     NineRouter,
@@ -871,6 +907,7 @@ impl ClientFilter {
             Self::Kiro => "kiro",
             Self::Trae => "trae",
             Self::Warp => "warp",
+            Self::FactoryCloud => "factory-cloud",
             Self::Cline => "cline",
             Self::Gjc => "gjc",
             Self::NineRouter => "9router",
@@ -942,6 +979,7 @@ impl ClientFilter {
             Self::Kiro => Some(ClientId::Kiro),
             Self::Trae => Some(ClientId::Trae),
             Self::Warp => Some(ClientId::Warp),
+            Self::FactoryCloud => Some(ClientId::FactoryCloud),
             Self::Cline => Some(ClientId::Cline),
             Self::Gjc => Some(ClientId::Gjc),
             Self::NineRouter => Some(ClientId::Gjc),
@@ -1010,6 +1048,7 @@ impl ClientFilter {
             ClientId::Kiro => Self::Kiro,
             ClientId::Trae => Self::Trae,
             ClientId::Warp => Self::Warp,
+            ClientId::FactoryCloud => Self::FactoryCloud,
             ClientId::Cline => Self::Cline,
             ClientId::Gjc => Self::Gjc,
             ClientId::Grok => Self::Grok,
@@ -3077,6 +3116,15 @@ fn run_submit_command(
         }
     }
 
+    let include_factory_cloud = clients
+        .as_ref()
+        .is_some_and(|s| s.iter().any(|src| src == "factory-cloud"));
+    if include_factory_cloud {
+        if let Some(warning) = factory_cloud::auto_sync_for_local_report() {
+            say!("{}", warning.yellow());
+        }
+    }
+
     if explicit_cursor_filter || explicit_warp_filter || explicit_hindsight_filter {
         let cursor_setup_warnings = setup_warnings(&clients);
         emit_cursor_setup_warnings(&cursor_setup_warnings);
@@ -3596,6 +3644,19 @@ fn run_warp_command(subcommand: WarpSubcommand) -> Result<()> {
         WarpSubcommand::Logout { purge_cache } => warp::run_warp_logout(purge_cache),
         WarpSubcommand::Status { json } => warp::run_warp_status(json),
         WarpSubcommand::Sync { json } => warp::run_warp_sync(json),
+    }
+}
+
+fn run_factory_cloud_command(subcommand: FactoryCloudSubcommand) -> Result<()> {
+    match subcommand {
+        FactoryCloudSubcommand::Login => factory_cloud::run_factory_cloud_login(),
+        FactoryCloudSubcommand::Logout { purge_cache } => {
+            factory_cloud::run_factory_cloud_logout(purge_cache)
+        }
+        FactoryCloudSubcommand::Status { json } => factory_cloud::run_factory_cloud_status(json),
+        FactoryCloudSubcommand::Sync { json, full } => {
+            factory_cloud::run_factory_cloud_sync(json, full)
+        }
     }
 }
 
@@ -4160,6 +4221,22 @@ mod submit_payload_tests {
     }
 
     #[test]
+    fn factory_cloud_commands_parse() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args.iter().copied());
+        for args in [
+            &["tokens", "factory-cloud", "status"][..],
+            &["tokens", "factory-cloud", "status", "--json"][..],
+            &["tokens", "factory-cloud", "sync"][..],
+            &["tokens", "factory-cloud", "sync", "--full"][..],
+            &["tokens", "factory-cloud", "logout"][..],
+            &["tokens", "factory-cloud", "logout", "--purge-cache"][..],
+            &["tokens", "factory-cloud", "login"][..],
+        ] {
+            assert!(parse(args).is_ok(), "failed to parse {args:?}");
+        }
+    }
+
+    #[test]
     fn mcp_names_sharing_is_off_unless_set() {
         let settings: settings::Settings = serde_json::from_str("{}").unwrap();
         assert!(!settings.share_mcp_server_names);
@@ -4475,6 +4552,18 @@ mod client_filter_tests {
         // `--client qoder` must be the CLI spelling, not the enum variant name.
         let parsed = ClientFilter::from_str("qoder", true).expect("clap value");
         assert_eq!(parsed, ClientFilter::Qoder);
+    }
+
+    #[test]
+    fn factory_cloud_is_explicit_submission_opt_in() {
+        assert!(!super::default_submit_clients().contains(&"factory-cloud".to_string()));
+        let filter = ClientFilter::from_filter_str("factory-cloud").expect("factory-cloud filter");
+        assert_eq!(filter, ClientFilter::FactoryCloud);
+        assert_eq!(filter.as_filter_str(), "factory-cloud");
+        assert_eq!(
+            filter.to_client_id().map(|client| client.as_str()),
+            Some("factory-cloud")
+        );
     }
 
     /// Every filter except the synthetic pseudo-client round-trips through its

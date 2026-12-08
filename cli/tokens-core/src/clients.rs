@@ -1147,6 +1147,22 @@ define_clients!(
         headless: false,
         parse_local: true,
         submit_default: false
+    },
+    // Factory's cloud usage does not expose per-session raw model tokens.
+    // `tokens factory-cloud sync` caches exact BYOK rows from the Analytics
+    // API plus daily subscription consumption from the signed-in Droid session.
+    FactoryCloud = 58 => {
+        id: "factory-cloud",
+        display: "Factory Cloud",
+        logo: None,
+        root: PathRoot::Config,
+        relative: "factory-cloud-cache",
+        pattern: "usage*.json",
+        headless: false,
+        parse_local: true,
+        // Org-wide UTC day/model aggregates overlap the same BYOK usage Droid
+        // already logs locally, so submission is explicit opt-in only.
+        submit_default: false
     }
 );
 
@@ -1298,8 +1314,8 @@ mod tests {
     #[test]
     fn test_client_id_count() {
         // 53 upstream clients plus this fork's Craft Agent, Qoder, kwwk,
-        // TRAE CLI, and ARTEX.
-        assert_eq!(ClientId::COUNT, 58);
+        // TRAE CLI, ARTEX, and Factory Cloud.
+        assert_eq!(ClientId::COUNT, 59);
     }
 
     #[test]
@@ -1691,10 +1707,7 @@ mod tests {
 
         env.set("TOKENS_REASONIX_TEST_ROOT", "~/reasonix-state");
         env.remove("TOKENS_REASONIX_TEST_UNSET");
-        env.set(
-            "REASONIX_STATE_HOME",
-            "${TOKENS_REASONIX_TEST_ROOT}/nested",
-        );
+        env.set("REASONIX_STATE_HOME", "${TOKENS_REASONIX_TEST_ROOT}/nested");
         assert_eq!(
             client.data().resolve_path(reasonix_home()),
             reasonix_stats_under(native_join(

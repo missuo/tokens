@@ -72,6 +72,7 @@ fs2 = "0.4"
 aes = "0.8"
 cbc = { version = "0.1", features = ["std"] }
 base64 = "0.22"
+aes-gcm = "0.10"
 
 [profile.release]
 # Thin LTO + parallel codegen units keep release builds fast in CI while

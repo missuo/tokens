@@ -394,6 +394,29 @@ impl SourceFingerprint {
         )
     }
 
+    /// Factory Cloud parser output depends on the cache file plus the two
+    /// small provenance sidecars beside it: `credentials.json` decides which
+    /// analytics rows may count, and `active-identity` decides which
+    /// subscription rows may count. Watch both, and hash the cache itself in
+    /// full: it is a small JSON artifact rather than an append-only transcript.
+    pub(crate) fn check_factory_cloud_path(
+        path: &Path,
+        cached: Option<&Self>,
+    ) -> Option<FingerprintStatus> {
+        let cache_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let related_paths = [
+            (
+                "active-identity".to_string(),
+                cache_dir.join("active-identity"),
+            ),
+            (
+                "credentials.json".to_string(),
+                cache_dir.join("credentials.json"),
+            ),
+        ];
+        Self::check_path_with_related(path, related_paths, cached)
+    }
+
     pub(crate) fn check_sqlite_path(
         path: &Path,
         cached: Option<&Self>,
@@ -1533,6 +1556,10 @@ fn parser_version(client: ClientId) -> u32 {
         ClientId::Zed => 1,
         ClientId::Trae => 1,
         ClientId::Warp => 1,
+        // Day/model analytics rows and daily subscription consumption from the
+        // sync cache. The cache identity sidecars gate admission before cached
+        // parser output is read.
+        ClientId::FactoryCloud => 1,
         ClientId::Gjc => 1,
         ClientId::CommandCode => 1,
         ClientId::Augment => 1,

@@ -38,6 +38,7 @@ export const SOURCE_DISPLAY_NAMES: Record<ClientType, string> = {
   codebuff: "Codebuff",
   freebuff: "Freebuff",
   droid: "Droid",
+  "factory-cloud": "Factory Cloud",
   openclaw: "OpenClaw",
   hermes: "Hermes Agent",
   pi: "Pi",
@@ -112,6 +113,7 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   codebuff: `${GITHUB_CDN_BASE}/client-codebuff.png`,
   freebuff: `${GITHUB_CDN_BASE}/client-freebuff.png`,
   droid: `${GITHUB_CDN_BASE}/client-droid.png`,
+  "factory-cloud": `${GITHUB_CDN_BASE}/client-droid.png`,
   openclaw: `${GITHUB_CDN_BASE}/client-openclaw.jpg`,
   hermes: `${GITHUB_CDN_BASE}/client-hermes.png`,
   pi: `${GITHUB_CDN_BASE}/client-pi.png`,
@@ -185,6 +187,7 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
   codebuff: "#7C3AED",
   freebuff: "#38BDF8",
   droid: "#1F1D1C",
+  "factory-cloud": "#1F1D1C",
   openclaw: "#EF4444",
   hermes: "#FFD700",
   pi: "#6366F1",
@@ -240,7 +243,7 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
 /**
  * Every client the CLI scans, in display order.
  *
- * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 58 entries,
+ * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 59 entries,
  * excluding the two filter-only aliases (`synthetic`, `9router`) that have no
  * scan path of their own. Kept as an explicit list rather than derived from
  * SOURCE_DISPLAY_NAMES, which also carries those aliases and legacy keys.
@@ -266,6 +269,7 @@ export const SUPPORTED_CLIENTS: readonly ClientType[] = [
   "devin-desktop",
   "droid",
   "dsh",
+  "factory-cloud",
   "freebuff",
   "fx",
   "gemini",
