@@ -78,10 +78,34 @@ jobs:
           key: cli-${{ matrix.target }}-rust-1.100.0-${{ hashFiles('cli/Cargo.lock') }}
           restore-keys: cli-${{ matrix.target }}-rust-1.100.0-
 
-      - uses: mlugg/setup-zig@v2
+      # Direct download + SHA-256 verification rather than mlugg/setup-zig@v2,
+      # which still targets the deprecated Node.js 20 runner runtime. All four
+      # zigbuild targets run on ubuntu-latest (x86_64-linux) and need one pinned
+      # Zig release.
+      - name: Cache Zig
+        id: zig-cache
         if: matrix.zig
+        uses: actions/cache@v6
         with:
-          version: 0.13.0
+          path: ~/.local/zig-0.13.0
+          key: zig-linux-x86_64-0.13.0
+
+      - name: Install Zig
+        if: matrix.zig
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIG_DIR="$HOME/.local/zig-0.13.0"
+          if [ "${{ steps.zig-cache.outputs.cache-hit }}" != "true" ]; then
+            TARBALL="zig-linux-x86_64-0.13.0.tar.xz"
+            curl -fsSL --retry 3 "https://ziglang.org/download/0.13.0/${TARBALL}" -o "/tmp/${TARBALL}"
+            echo "d45312e61ebcc48032b77bc4cf7fd6915c11fa16e4aad116b66c9468211230ea  /tmp/${TARBALL}" | sha256sum -c -
+            mkdir -p "$ZIG_DIR"
+            tar -xJf "/tmp/${TARBALL}" -C "$ZIG_DIR" --strip-components=1
+            rm -f "/tmp/${TARBALL}"
+          fi
+          echo "$ZIG_DIR" >> "$GITHUB_PATH"
+          "$ZIG_DIR/zig" version
       - uses: taiki-e/install-action@v2
         if: matrix.zig
         # Without a token this resolves the release through the anonymous API
