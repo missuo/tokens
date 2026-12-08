@@ -16,12 +16,13 @@ use super::opencode_schema::{
     scan_opencode_schema_sqlite, set_workspace_from_root, OpenCodeIncrementalState,
     OpenCodeSchemaConfig, OpenCodeSchemaMessage as OpenCodeMessage, OpenCodeSchemaScan,
 };
-use super::utils::read_file_or_none;
+use super::utils::{open_readonly_sqlite_opt, read_file_or_none, sqlite_for_each_row_on};
 use super::{normalize_opencode_agent_name, UnifiedMessage};
 use crate::{provider_identity, TokenBreakdown};
 #[cfg(test)]
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 pub fn parse_opencode_sqlite(db_path: &Path) -> Vec<UnifiedMessage> {
@@ -46,6 +47,92 @@ pub(crate) fn rescan_opencode_sqlite(
         cached_state,
         cached_messages,
     )
+}
+
+/// Return true when an OpenCode message's provider is the `claude-agent`
+/// bridge (`claude_agent` after canonicalization, or `claude-agent` verbatim).
+pub(crate) fn is_claude_agent_provider(provider_id: &str) -> bool {
+    provider_id.eq_ignore_ascii_case("claude_agent")
+        || provider_id.eq_ignore_ascii_case("claude-agent")
+}
+
+/// Recursively extract any `native.sessionID` (or `sessionId` / `session_id`)
+/// strings embedded inside an OpenCode `session_part.data` or
+/// `session_message.data` JSON value.
+fn extract_native_session_ids(value: &serde_json::Value, out: &mut HashSet<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::Object(native)) = map.get("native") {
+                for key in ["sessionID", "sessionId", "session_id"] {
+                    if let Some(id) = native
+                        .get(key)
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        out.insert(id.to_string());
+                    }
+                }
+            }
+            for child in map.values() {
+                extract_native_session_ids(child, out);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                extract_native_session_ids(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Collect `opencode_session_id -> {claude_native_session_id, ...}` mappings
+/// from an OpenCode SQLite database.
+///
+/// OpenCode's `claude-agent` provider runs turns through Claude Code, which
+/// writes full-fidelity transcripts under `~/.claude/projects`. OpenCode 2.4.1+
+/// stores `native.sessionID` inside `session_part.data` (leaving
+/// `session_message.data.content` empty), while earlier builds stored it in
+/// `session_message.data` or v1 `message.data`. Querying all three tables with
+/// a `LIKE` pre-filter catches every generation while skipping unrelated rows.
+pub(crate) fn collect_claude_agent_native_sessions(
+    db_path: &Path,
+) -> HashMap<String, HashSet<String>> {
+    let mut mapping: HashMap<String, HashSet<String>> = HashMap::new();
+    let Some(conn) = open_readonly_sqlite_opt(db_path) else {
+        return mapping;
+    };
+
+    const NATIVE_SESSION_QUERIES: &[&str] = &[
+        "SELECT session_id, data FROM session_part \
+         WHERE data LIKE '%sessionID%' OR data LIKE '%sessionId%' OR data LIKE '%session_id%'",
+        "SELECT session_id, data FROM session_message \
+         WHERE type = 'assistant' \
+           AND (data LIKE '%sessionID%' OR data LIKE '%sessionId%' OR data LIKE '%session_id%')",
+        "SELECT session_id, data FROM message \
+         WHERE data LIKE '%sessionID%' OR data LIKE '%sessionId%' OR data LIKE '%session_id%'",
+    ];
+
+    for query in NATIVE_SESSION_QUERIES {
+        let _ = sqlite_for_each_row_on(&conn, db_path, query, None, &mut |row| {
+            let session_id: String = row.get(0)?;
+            let data: String = row.get(1)?;
+            if session_id.is_empty() {
+                return Ok(());
+            }
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) {
+                let mut found = HashSet::new();
+                extract_native_session_ids(&value, &mut found);
+                if !found.is_empty() {
+                    mapping.entry(session_id).or_default().extend(found);
+                }
+            }
+            Ok(())
+        });
+    }
+
+    mapping
 }
 
 pub fn parse_opencode_file(path: &Path) -> Option<UnifiedMessage> {
