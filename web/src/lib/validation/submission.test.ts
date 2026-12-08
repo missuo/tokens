@@ -79,6 +79,8 @@ describe("per-client parser revision caps", () => {
     expect(maxSupportedParserRevision("hermes")).toBe(2);
     // missuo/tokens#64: Amp usage moves off the thread creation day.
     expect(maxSupportedParserRevision("amp")).toBe(2);
+    expect(maxSupportedParserRevision("antigravity")).toBe(2);
+    expect(maxSupportedParserRevision("antigravity-cli")).toBe(2);
     expect(maxSupportedParserRevision("devin-desktop")).toBe(1);
     expect(maxSupportedParserRevision("claude")).toBe(1);
     // Prototype keys are not clients with a raised cap.
@@ -90,6 +92,8 @@ describe("per-client parser revision caps", () => {
     ["devin-cli", 2],
     ["hermes", 2],
     ["amp", 2],
+    ["antigravity", 2],
+    ["antigravity-cli", 2],
     ["claude", 1],
   ] as const) {
     test(`${client} accepts revision ${cap} and rejects ${cap + 1}`, () => {

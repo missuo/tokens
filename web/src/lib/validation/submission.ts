@@ -57,12 +57,19 @@ const MAX_SUPPORTED_HERMES_PROVENANCE_SCHEMA_VERSION = 2;
 // regression guard would otherwise keep beside the usage that moved to later
 // days (missuo/tokens#64).
 const MAX_SUPPORTED_AMP_PROVENANCE_SCHEMA_VERSION = 2;
+// Antigravity revision 2: the conversation-database protobuf model enum is no
+// longer counted as input tokens, cache writes are extracted, and thinking /
+// response output are mapped to the correct buckets. The higher revision lets
+// corrected lower input totals replace rows stored at revision 1.
+const MAX_SUPPORTED_ANTIGRAVITY_PROVENANCE_SCHEMA_VERSION = 2;
 const MAX_SUPPORTED_DEFAULT_PROVENANCE_SCHEMA_VERSION = 1;
 const MAX_SUPPORTED_PROVENANCE_SCHEMA_VERSION_BY_CLIENT: Readonly<Record<string, number>> = {
   codex: MAX_SUPPORTED_CODEX_PROVENANCE_SCHEMA_VERSION,
   "devin-cli": MAX_SUPPORTED_DEVIN_CLI_PROVENANCE_SCHEMA_VERSION,
   hermes: MAX_SUPPORTED_HERMES_PROVENANCE_SCHEMA_VERSION,
   amp: MAX_SUPPORTED_AMP_PROVENANCE_SCHEMA_VERSION,
+  antigravity: MAX_SUPPORTED_ANTIGRAVITY_PROVENANCE_SCHEMA_VERSION,
+  "antigravity-cli": MAX_SUPPORTED_ANTIGRAVITY_PROVENANCE_SCHEMA_VERSION,
 };
 const MAX_SUPPORTED_ANY_PROVENANCE_SCHEMA_VERSION = Math.max(
   MAX_SUPPORTED_DEFAULT_PROVENANCE_SCHEMA_VERSION,
