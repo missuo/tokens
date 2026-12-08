@@ -304,11 +304,25 @@ async fn fetch_rows(
     Ok((rows, billing_strategy))
 }
 
+fn normalize_user_ids(users: Vec<String>) -> Vec<String> {
+    let mut normalized = Vec::new();
+    for user in users {
+        let trimmed = user.trim();
+        if !trimmed.is_empty() && !normalized.iter().any(|existing| existing == trimmed) {
+            normalized.push(trimmed.to_string());
+        }
+    }
+    normalized
+}
+
 fn row_matches_users(row: &Value, user_ids: &[String]) -> bool {
     let row_user_id = row.get("user_id").and_then(Value::as_str).unwrap_or("");
     let row_email = row.get("user_email").and_then(Value::as_str).unwrap_or("");
     user_ids.iter().any(|user| {
-        user == row_user_id || (!row_email.is_empty() && user.eq_ignore_ascii_case(row_email))
+        let user = user.trim();
+        !user.is_empty()
+            && ((!row_user_id.is_empty() && user == row_user_id)
+                || (!row_email.is_empty() && user.eq_ignore_ascii_case(row_email)))
     })
 }
 
@@ -477,6 +491,7 @@ pub fn run_devin_cloud_login(users: Vec<String>) -> Result<()> {
     let today = chrono::Utc::now().date_naive();
     runtime.block_on(fetch_page(&client, &api_key, today, today, None, None))?;
 
+    let users = normalize_user_ids(users);
     if users.is_empty() {
         println!("{}", t!("top.devinCloud.noUserFilter").yellow());
     }
@@ -527,7 +542,12 @@ fn build_status() -> DevinCloudStatus {
         ),
         Some(true) => {}
     }
-    if cache.is_some()
+    let token_rows = cache
+        .as_ref()
+        .map(|cache| cache_token_rows(&cache.items))
+        .unwrap_or(0);
+    if token_rows == 0
+        && cache.is_some()
         && cache
             .as_ref()
             .and_then(|cache| cache.billing_strategy.as_deref())
@@ -552,10 +572,7 @@ fn build_status() -> DevinCloudStatus {
         cache_eligible,
         synced_at: cache.as_ref().map(|cache| cache.synced_at.clone()),
         rows: cache.as_ref().map(|cache| cache.items.len()).unwrap_or(0),
-        token_rows: cache
-            .as_ref()
-            .map(|cache| cache_token_rows(&cache.items))
-            .unwrap_or(0),
+        token_rows,
         billing_strategy: cache.and_then(|cache| cache.billing_strategy),
         diagnostics,
     }
@@ -779,5 +796,29 @@ mod tests {
         ] {
             assert_eq!(cache_token_rows(&[row]), 0);
         }
+    }
+
+    #[test]
+    fn user_filter_normalization_and_empty_row_guard() {
+        assert_eq!(
+            normalize_user_ids(vec![
+                "  devin@example.com ".to_string(),
+                "".to_string(),
+                "   ".to_string(),
+                "devin@example.com".to_string(),
+                "user-1".to_string(),
+            ]),
+            vec!["devin@example.com".to_string(), "user-1".to_string()]
+        );
+
+        let missing_user = serde_json::json!({ "timestamp": "2026-11-14" });
+        assert!(!row_matches_users(&missing_user, &[String::new()]));
+        assert!(!row_matches_users(&missing_user, &["  ".to_string()]));
+
+        let by_email = serde_json::json!({ "user_email": "Devin@Example.com" });
+        assert!(row_matches_users(
+            &by_email,
+            &[" devin@example.com ".to_string()]
+        ));
     }
 }

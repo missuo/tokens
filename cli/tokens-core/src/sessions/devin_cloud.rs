@@ -204,30 +204,6 @@ pub fn usage_cache_is_eligible(path: &Path) -> bool {
     cache_identity_is_eligible(usage_cache_identity(path).as_deref(), Some(&credentials))
 }
 
-pub fn report_scope_identity(path: &Path) -> String {
-    let active = path
-        .parent()
-        .and_then(load_credentials)
-        .map(|(credentials, _)| credentials_identity(&credentials));
-    let cached = usage_cache_identity(path);
-    match active {
-        Some(active) if cached.as_deref() == Some(active.as_str()) => {
-            format!("active:{active}:eligible")
-        }
-        Some(active) => format!("active:{active}:ineligible"),
-        None => match cached {
-            Some(cached) => {
-                let digest = Sha256::digest(cached.as_bytes());
-                format!(
-                    "retained:{:02x}{:02x}{:02x}{:02x}",
-                    digest[0], digest[1], digest[2], digest[3]
-                )
-            }
-            None => "retained:unscoped".to_string(),
-        },
-    }
-}
-
 pub fn parse_devin_cloud_file(path: &Path) -> Vec<UnifiedMessage> {
     if !usage_cache_is_eligible(path) {
         return Vec::new();
