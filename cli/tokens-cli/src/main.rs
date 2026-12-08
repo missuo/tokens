@@ -676,16 +676,8 @@ fn main() -> Result<()> {
     apply_localized_help(&mut command);
     let cli = Cli::from_arg_matches(&command.clone().get_matches())?;
 
-    // Normalize configured alias keys with the same prefix rules as scanned IDs.
+    // Normalize configured model ID prefix stripping rules before scanning.
     tokens_core::model_normalization::set_prefixes_to_strip(&settings.model_id_prefixes_to_strip);
-    tokens_core::model_alias::set_global(&settings.model_aliases);
-
-    // Install OpenCode's configured model display names alongside the aliases.
-    // Presentation only — the model id used for pricing, caching, and submit is
-    // untouched. An absent or unreadable OpenCode config is a strict no-op.
-    tokens_core::opencode_model_name::set_global(tokens_core::opencode_model_name::load_for_home(
-        None,
-    ));
 
     match cli.command {
         Some(Commands::Login { token, private }) => run_login_command(token, private),
@@ -2904,7 +2896,7 @@ fn run_submit_command(
 ) -> Result<()> {
     use colored::Colorize;
     use std::io::IsTerminal;
-    use tokens_core::{generate_graph, GroupBy, ReportOptions};
+    use tokens_core::{generate_graph, ReportOptions};
     use tokio::runtime::Runtime;
 
     // `--dry-run --json` keeps stdout for the payload alone; every progress and
@@ -3108,8 +3100,6 @@ fn run_submit_command(
                 since,
                 until,
                 year,
-                group_by: GroupBy::default(),
-                worktree_rollup: tokens_core::WorktreeRollup::default(),
                 scanner_settings: settings::load_scanner_settings(),
             })
             .await

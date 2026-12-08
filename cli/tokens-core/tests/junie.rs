@@ -8,7 +8,7 @@ use tokens_core::pricing::{litellm::ModelPricing, PricingService};
 use tokens_core::scanner::ScannerSettings;
 use tokens_core::sessions::junie::parse_junie_file;
 use tokens_core::{
-    parse_local_clients, parse_local_unified_messages_with_pricing_uncached, ClientId,
+    parse_local_unified_messages_with_pricing_uncached,
     LocalParseOptions,
 };
 
@@ -159,15 +159,4 @@ async fn test_junie_end_to_end_preserves_embedded_cost_and_prices_missing_cost()
         .expect("missing-cost Junie message was not repriced");
     let expected = 10.0 * 0.001 + (5.0 + 1.0) * 0.002 + 2.0 * 0.0001 + 3.0 * 0.0005;
     assert!((priced.cost - expected).abs() < 1e-10);
-
-    let parsed = parse_local_clients(junie_options(home)).unwrap();
-    assert_eq!(parsed.counts.get(ClientId::Junie), 2);
-    assert_eq!(
-        parsed
-            .messages
-            .iter()
-            .filter(|message| message.client == "junie")
-            .count(),
-        2
-    );
 }

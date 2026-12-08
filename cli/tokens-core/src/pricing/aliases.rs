@@ -1,7 +1,8 @@
-use once_cell::sync::Lazy;
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
-static CURSOR_PRICING_ALIASES: Lazy<HashMap<&'static str, &'static str>> = Lazy::new(|| {
+static CURSOR_PRICING_ALIASES: LazyLock<HashMap<&'static str, &'static str>> =
+    LazyLock::new(|| {
     let mut aliases = HashMap::new();
     for tier in [
         "cursor-grok-4.6-high",
@@ -19,7 +20,7 @@ static CURSOR_PRICING_ALIASES: Lazy<HashMap<&'static str, &'static str>> = Lazy:
     aliases
 });
 
-static MODEL_ALIASES: Lazy<HashMap<&'static str, &'static str>> = Lazy::new(|| {
+static MODEL_ALIASES: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
     let mut m = HashMap::new();
     m.insert("big-pickle", "glm-4.7");
     m.insert("big pickle", "glm-4.7");

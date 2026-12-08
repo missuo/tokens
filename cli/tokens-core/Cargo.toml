@@ -20,11 +20,9 @@ walkdir = { workspace = true }
 chrono = { workspace = true }
 chrono-tz = { workspace = true }
 iana-time-zone = { workspace = true }
-thiserror = { workspace = true }
 reqwest = { workspace = true }
 tokio = { workspace = true }
 dirs = { workspace = true }
-once_cell = { workspace = true }
 rusqlite = { workspace = true }
 zstd = { workspace = true }
 tracing = { workspace = true }
