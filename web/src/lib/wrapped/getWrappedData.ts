@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { canonicalUrl } from "@/lib/canonicalUrl";
 import { unstable_cache } from "next/cache";
 import { and, desc, eq, gte, lte, sql } from "drizzle-orm";
 import { db, dailyBreakdown, submissions, submittedDevices, users } from "@/lib/db";
@@ -141,9 +142,8 @@ export async function getWrappedResponse(
     }
 
     if (username !== user.username) {
-      const canonicalUrl = new URL(request.url);
-      canonicalUrl.pathname = `/api/users/${user.username}/wrapped/${year}`;
-      return NextResponse.redirect(canonicalUrl, 308);
+      const redirectUrl = canonicalUrl(request, `/api/users/${user.username}/wrapped/${year}`);
+      return NextResponse.redirect(redirectUrl, 308);
     }
 
     if (user.bannedAt) {

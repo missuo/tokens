@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { canonicalUrl } from "@/lib/canonicalUrl";
 import { unstable_cache } from "next/cache";
 import { db, users, submissions, dailyBreakdown, archivedBreakdown } from "@/lib/db";
 import { eq, desc, sql, and, gte, lte } from "drizzle-orm";
@@ -142,12 +143,11 @@ export async function getPublicProfileResponse(
     }
 
     if (username !== user.username) {
-      const canonicalUrl = new URL(request.url);
-      canonicalUrl.pathname = `/api/users/${user.username}`;
+      const redirectUrl = canonicalUrl(request, `/api/users/${user.username}`);
       if (period !== "all") {
-        canonicalUrl.searchParams.set("period", period);
+        redirectUrl.searchParams.set("period", period);
       }
-      return NextResponse.redirect(canonicalUrl, 308);
+      return NextResponse.redirect(redirectUrl, 308);
     }
 
     // Banned profiles stay reachable but expose no usage data: just enough
