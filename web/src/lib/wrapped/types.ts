@@ -8,6 +8,19 @@ export type WrappedPersonaId =
   | "weekendWarrior"
   | "focusedCraftsman";
 
+export type WrappedProviderId =
+  | "anthropic"
+  | "openai"
+  | "google"
+  | "deepseek"
+  | "xai"
+  | "moonshot"
+  | "zhipu"
+  | "minimax"
+  | "qwen"
+  | "mistral"
+  | "other";
+
 export interface WrappedRefreshState {
   year: number;
   /** UTC calendar date (YYYY-MM-DD) this snapshot covers up to. */
@@ -35,6 +48,25 @@ export interface WrappedMonthBucket {
   messages: number;
   topModel: string | null;
   topClient: string | null;
+}
+
+export interface WrappedWeekdayBucket {
+  /** 0 = Sunday .. 6 = Saturday */
+  weekday: number;
+  tokens: number;
+  cost: number;
+  activeDays: number;
+  share: number;
+}
+
+export interface WrappedCalendarDay {
+  date: string;
+  tokens: number;
+  cost: number;
+  messages: number;
+  topModel: string | null;
+  /** Quartile-based intensity level (1..4) for active days. */
+  level: 1 | 2 | 3 | 4;
 }
 
 export interface WrappedQuarterEvolution {
@@ -75,6 +107,13 @@ export interface WrappedModelStat {
   share: number;
 }
 
+export interface WrappedProviderStat {
+  provider: WrappedProviderId;
+  tokens: number;
+  cost: number;
+  share: number;
+}
+
 export interface WrappedBusiestDay {
   date: string;
   tokens: number;
@@ -82,6 +121,23 @@ export interface WrappedBusiestDay {
   messages: number;
   topModel: string | null;
   topClient: string | null;
+}
+
+export interface WrappedBusiestWeek {
+  /** Monday of that ISO week (clamped to year start). */
+  startDate: string;
+  /** Sunday of that ISO week (clamped to year end). */
+  endDate: string;
+  tokens: number;
+  cost: number;
+  activeDays: number;
+}
+
+export interface WrappedTokenMilestone {
+  /** Exact threshold crossed (e.g. 10_000_000, 100_000_000, 1_000_000_000). */
+  threshold: number;
+  date: string;
+  cumulativeTokens: number;
 }
 
 export interface WrappedStreak {
@@ -97,6 +153,30 @@ export interface WrappedCacheStats {
   cacheHitRate: number;
   /** Conservative estimate of USD saved via prompt caching. */
   estimatedSavingsUsd: number;
+  /** Ratio of cache-read tokens to uncached input tokens. */
+  reuseMultiplier: number;
+}
+
+export interface WrappedAverages {
+  tokensPerActiveDay: number;
+  costPerActiveDay: number;
+  tokensPerMessage: number;
+  activeTimePerTrackedDayMs: number;
+}
+
+export interface WrappedScaleMetrics {
+  /** Estimated output words (~0.75 words per output+reasoning token). */
+  estimatedOutputWords: number;
+  /** Equivalent 80,000-word novels generated. */
+  equivalentNovels: number;
+  /** Equivalent 100,000-word books processed across input + cache context. */
+  equivalentBooksRead: number;
+}
+
+export interface WrappedEcosystem {
+  machineCount: number;
+  cloudSessionCount: number;
+  mcpServers: string[];
 }
 
 export interface WrappedPersona {
@@ -135,13 +215,21 @@ export interface WrappedReport {
     totalMessages: number;
     activeDays: number;
     activeTimeMs: number;
+    trackedActiveTimeDays: number;
     distinctClients: number;
     distinctModels: number;
   };
   firstActiveDate: string | null;
   lastActiveDate: string | null;
+  firstDay: {
+    date: string;
+    topModel: string | null;
+    topClient: string | null;
+  } | null;
   months: WrappedMonthBucket[];
   peakMonth: number | null;
+  weekdays: WrappedWeekdayBucket[];
+  dailyCalendar: WrappedCalendarDay[];
   quarters: WrappedQuarterEvolution[];
   modelShift: {
     fromQuarter: 1 | 2 | 3 | 4;
@@ -150,13 +238,25 @@ export interface WrappedReport {
     toModel: string;
   } | null;
   busiestDay: WrappedBusiestDay | null;
+  topDays: WrappedBusiestDay[];
+  busiestWeek: WrappedBusiestWeek | null;
+  longestActiveDay: {
+    date: string;
+    activeTimeMs: number;
+  } | null;
+  milestones: WrappedTokenMilestone[];
   longestStreak: WrappedStreak | null;
+  streaksOverWeek: number;
   cache: WrappedCacheStats;
+  averages: WrappedAverages;
+  scale: WrappedScaleMetrics;
+  ecosystem: WrappedEcosystem;
   /** 0 = Sunday .. 6 = Saturday */
   busiestWeekday: number | null;
   weekendShare: number;
   clients: WrappedClientStat[];
   models: WrappedModelStat[];
+  providers: WrappedProviderStat[];
   persona: WrappedPersona;
 }
 

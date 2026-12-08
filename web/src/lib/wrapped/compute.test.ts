@@ -252,7 +252,28 @@ describe("computeWrappedReport", () => {
     // High cache read rate qualifies for Cache Architect
     expect(report.cache.cacheHitRate).toBeGreaterThan(90);
     expect(report.cache.estimatedSavingsUsd).toBeGreaterThan(300);
+    expect(report.cache.reuseMultiplier).toBeGreaterThan(10);
     expect(report.persona.id).toBe("cacheArchitect");
+
+    // Rich analytics: milestones, top days, busiest week, providers, calendar, averages, scale
+    expect(report.firstDay).toEqual({
+      date: "2026-01-15",
+      topModel: "claude-sonnet-4-5",
+      topClient: "claude",
+    });
+    expect(report.milestones).toEqual([
+      { threshold: 10_000_000, date: "2026-11-30", cumulativeTokens: 18_000_000 },
+    ]);
+    expect(report.topDays.length).toBe(4);
+    expect(report.topDays[0].date).toBe("2026-12-01");
+    expect(report.busiestWeek?.startDate).toBe("2026-11-30");
+    expect(report.busiestWeek?.endDate).toBe("2026-12-06");
+    expect(report.busiestWeek?.tokens).toBe(36_000_000);
+    expect(report.dailyCalendar.length).toBe(4);
+    expect(report.providers[0].provider).toBe("anthropic");
+    expect(report.providers[1].provider).toBe("openai");
+    expect(report.averages.tokensPerActiveDay).toBe(11_000_000);
+    expect(report.scale.estimatedOutputWords).toBeGreaterThan(0);
   });
 
   test("omits global standing for private accounts and handles empty 2026 activity", () => {

@@ -1,20 +1,40 @@
 import type {
+  WrappedAverages,
   WrappedBusiestDay,
+  WrappedBusiestWeek,
   WrappedCacheStats,
+  WrappedCalendarDay,
   WrappedClientStat,
+  WrappedEcosystem,
   WrappedModelStat,
   WrappedMonthBucket,
   WrappedPersona,
   WrappedPersonaId,
+  WrappedProviderId,
+  WrappedProviderStat,
   WrappedQuarterEvolution,
   WrappedRefreshState,
   WrappedReport,
+  WrappedScaleMetrics,
   WrappedStreak,
+  WrappedTokenMilestone,
+  WrappedWeekdayBucket,
 } from "./types";
 
 export const WRAPPED_YEAR = 2026;
 
 const LEGACY_CLIENT_ALIASES: Record<string, string> = { kilocode: "kilo" };
+
+const TOKEN_MILESTONE_THRESHOLDS = [
+  10_000_000,
+  100_000_000,
+  500_000_000,
+  1_000_000_000,
+  5_000_000_000,
+  10_000_000_000,
+  50_000_000_000,
+  100_000_000_000,
+] as const;
 
 function normalizeClientId(id: string): string {
   return LEGACY_CLIENT_ALIASES[id] ?? id;
@@ -60,6 +80,7 @@ export interface ComputeWrappedInput {
   now?: Date;
   user: WrappedReport["user"];
   standing: { rank: number; totalUsers: number } | null;
+  ecosystem?: WrappedEcosystem;
   rows: readonly RawWrappedDailyRow[];
 }
 
@@ -77,14 +98,14 @@ function daysBetweenUtc(startDate: string, endDate: string): number {
   return Math.round((end - start) / 86_400_000);
 }
 
+function addDaysUtc(isoDate: string, delta: number): string {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  return toUtcDateString(new Date(Date.UTC(y, m - 1, d + delta)));
+}
+
 /**
  * Determine whether `year` is still live (on or before Dec 31 UTC) and when
  * the next daily automatic refresh occurs.
- *
- * Before Dec 31 closes, the wrapped report refreshes once every UTC day so new
- * December coding sessions roll in without hammering Postgres on every view.
- * Once the calendar crosses into Jan 1 of the following year, the report locks
- * to the finalized edition (`cacheBucket: "final"`).
  */
 export function getWrappedRefreshState(
   year: number = WRAPPED_YEAR,
@@ -130,23 +151,62 @@ export function getWrappedRefreshState(
 }
 
 /**
+ * Infer a top-level AI model provider family from a canonical model name for
+ * the 2026 Provider Breakdown visualization.
+ */
+export function inferWrappedProvider(model: string): WrappedProviderId {
+  const m = model.toLowerCase();
+  if (m.includes("claude") || m.includes("anthropic") || /^(opus|sonnet|haiku)\b/.test(m)) {
+    return "anthropic";
+  }
+  if (
+    m.includes("gpt") ||
+    m.includes("codex") ||
+    m.includes("openai") ||
+    /(^|[/:_-])o[134]($|[/:._-])/.test(m)
+  ) {
+    return "openai";
+  }
+  if (m.includes("gemini") || m.includes("gemma") || m.includes("google")) {
+    return "google";
+  }
+  if (m.includes("deepseek")) {
+    return "deepseek";
+  }
+  if (m.includes("grok") || m.includes("xai") || m.includes("x-ai")) {
+    return "xai";
+  }
+  if (m.includes("kimi") || m.includes("moonshot")) {
+    return "moonshot";
+  }
+  if (m.includes("glm") || m.includes("zhipu") || m.includes("zai")) {
+    return "zhipu";
+  }
+  if (m.includes("minimax") || m.includes("abab")) {
+    return "minimax";
+  }
+  if (m.includes("qwen") || m.includes("qwq")) {
+    return "qwen";
+  }
+  if (m.includes("mistral") || m.includes("codestral") || m.includes("devstral") || m.includes("mixtral")) {
+    return "mistral";
+  }
+  return "other";
+}
+
+/**
  * Conservative estimate of USD saved per 1M cache-read tokens for a model.
- *
- * Prompt caching typically discounts cached input reads by 90% on Anthropic /
- * DeepSeek, 75% on Gemini, and 50–75% on OpenAI / Codex models. When a model
- * does not match a known family, we fall back to a modest blended savings rate
- * ($1.00 / 1M cache-read tokens) rather than overstating savings.
  */
 export function estimateModelCacheSavingsPerMillion(model: string): number {
   const m = model.toLowerCase();
 
   // Anthropic Claude family (90% cache-read discount)
-  if (m.includes("opus")) return 13.5; // $15/M uncached → $1.50/M cached
-  if (m.includes("sonnet")) return 2.7; // $3/M uncached → $0.30/M cached
-  if (m.includes("haiku")) return 0.72; // $0.80/M uncached → $0.08/M cached
+  if (m.includes("opus")) return 13.5;
+  if (m.includes("sonnet")) return 2.7;
+  if (m.includes("haiku")) return 0.72;
 
   // OpenAI GPT / o-series / Codex (50%–75% cache-read discount)
-  if (m.includes("gpt-5") || m.includes("codex")) return 1.125;
+  if (m.includes("gpt-5") || m.includes("gpt-6") || m.includes("codex")) return 1.125;
   if (m.includes("gpt-4.1") || m.includes("gpt-4o")) return 1.25;
   if (m.includes("o3") || m.includes("o1") || m.includes("o4")) return 1.0;
 
@@ -154,8 +214,14 @@ export function estimateModelCacheSavingsPerMillion(model: string): number {
   if (m.includes("gemini") && m.includes("pro")) return 0.94;
   if (m.includes("gemini") && m.includes("flash")) return 0.11;
 
-  // DeepSeek / Qwen / Kimi / GLM / MiniMax (typically lower base price)
-  if (m.includes("deepseek") || m.includes("qwen") || m.includes("kimi") || m.includes("glm") || m.includes("minimax")) {
+  // DeepSeek / Qwen / Kimi / GLM / MiniMax
+  if (
+    m.includes("deepseek") ||
+    m.includes("qwen") ||
+    m.includes("kimi") ||
+    m.includes("glm") ||
+    m.includes("minimax")
+  ) {
     return 0.25;
   }
 
@@ -187,8 +253,43 @@ function weekdayUtc(date: string): number {
   return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
 }
 
-function computeLongestStreak(sortedActiveDates: readonly string[]): WrappedStreak | null {
-  if (sortedActiveDates.length === 0) return null;
+/** Return the Monday (YYYY-MM-DD) of the ISO week containing `date`. */
+function isoWeekStartUtc(date: string): string {
+  const wd = weekdayUtc(date);
+  const offsetFromMonday = wd === 0 ? 6 : wd - 1;
+  return addDaysUtc(date, -offsetFromMonday);
+}
+
+function topMapKey(map: Map<string, number>): string | null {
+  let bestKey: string | null = null;
+  let bestVal = 0;
+  for (const [k, v] of map) {
+    if (v > bestVal) {
+      bestVal = v;
+      bestKey = k;
+    }
+  }
+  return bestKey;
+}
+
+function toBusiestDay(day: DayAccumulator): WrappedBusiestDay {
+  return {
+    date: day.date,
+    tokens: day.tokens,
+    cost: Math.round(day.cost * 10000) / 10000,
+    messages: day.messages,
+    topModel: topMapKey(day.models),
+    topClient: topMapKey(day.clients),
+  };
+}
+
+function computeStreaks(sortedActiveDates: readonly string[]): {
+  longest: WrappedStreak | null;
+  streaksOverWeek: number;
+} {
+  if (sortedActiveDates.length === 0) {
+    return { longest: null, streaksOverWeek: 0 };
+  }
 
   let bestDays = 1;
   let bestStart = sortedActiveDates[0];
@@ -196,12 +297,14 @@ function computeLongestStreak(sortedActiveDates: readonly string[]): WrappedStre
 
   let curDays = 1;
   let curStart = sortedActiveDates[0];
+  let streaksOverWeek = 0;
 
   for (let i = 1; i < sortedActiveDates.length; i++) {
     const gap = daysBetweenUtc(sortedActiveDates[i - 1], sortedActiveDates[i]);
     if (gap === 1) {
       curDays += 1;
     } else {
+      if (curDays >= 7) streaksOverWeek += 1;
       curDays = 1;
       curStart = sortedActiveDates[i];
     }
@@ -212,8 +315,12 @@ function computeLongestStreak(sortedActiveDates: readonly string[]): WrappedStre
       bestEnd = sortedActiveDates[i];
     }
   }
+  if (curDays >= 7) streaksOverWeek += 1;
 
-  return { days: bestDays, startDate: bestStart, endDate: bestEnd };
+  return {
+    longest: { days: bestDays, startDate: bestStart, endDate: bestEnd },
+    streaksOverWeek,
+  };
 }
 
 function classifyPersona(params: {
@@ -274,10 +381,11 @@ function classifyPersona(params: {
 
 /**
  * Encode 12 monthly token totals as a 12-character string of digits `0-9`
- * scaled to the peak month, so the OG image renderer can draw a crisp 12-bar
- * rhythm without passing 12 separate query parameters.
+ * scaled to the peak month for compact OG URLs.
  */
-export function encodeWrappedMonths(months: readonly Pick<WrappedMonthBucket, "tokens">[]): string {
+export function encodeWrappedMonths(
+  months: readonly Pick<WrappedMonthBucket, "tokens">[],
+): string {
   const peak = months.reduce((max, m) => Math.max(max, m.tokens), 0);
   if (peak <= 0) return "000000000000";
   return months
@@ -300,9 +408,12 @@ export function computeWrappedReport({
   now = new Date(),
   user,
   standing,
+  ecosystem = { machineCount: 0, cloudSessionCount: 0, mcpServers: [] },
   rows,
 }: ComputeWrappedInput): WrappedReport {
   const refresh = getWrappedRefreshState(year, now);
+  const yearStart = `${year}-01-01`;
+  const yearEnd = `${year}-12-31`;
   const yearPrefix = `${year}-`;
 
   const byDate = new Map<string, DayAccumulator>();
@@ -482,8 +593,16 @@ export function computeWrappedReport({
 
   const firstActiveDate = sortedDates[0] ?? null;
   const lastActiveDate = sortedDates[sortedDates.length - 1] ?? null;
+  const firstDayAcc = activeDaysList[0] ?? null;
+  const firstDay = firstDayAcc
+    ? {
+        date: firstDayAcc.date,
+        topModel: topMapKey(firstDayAcc.models),
+        topClient: topMapKey(firstDayAcc.clients),
+      }
+    : null;
 
-  // Monthly buckets (1..12)
+  // Monthly, weekday, weekly, milestone, and active-time accumulations
   const months: WrappedMonthBucket[] = Array.from({ length: 12 }, (_, idx) => ({
     month: idx + 1,
     tokens: 0,
@@ -494,8 +613,25 @@ export function computeWrappedReport({
     topClient: null,
   }));
 
-  const weekdayTotals = [0, 0, 0, 0, 0, 0, 0];
-  let busiestDayAcc: DayAccumulator | null = null;
+  const weekdayBuckets = Array.from({ length: 7 }, (_, weekday) => ({
+    weekday,
+    tokens: 0,
+    cost: 0,
+    activeDays: 0,
+  }));
+
+  const weekAgg = new Map<
+    string,
+    { startDate: string; endDate: string; tokens: number; cost: number; activeDays: number }
+  >();
+
+  let trackedActiveTimeDays = 0;
+  let longestActiveDay: { date: string; activeTimeMs: number } | null = null;
+
+  // Token milestones crossed chronologically
+  const milestones: WrappedTokenMilestone[] = [];
+  let cumulativeTokens = 0;
+  let nextMilestoneIdx = 0;
 
   for (const day of activeDaysList) {
     const monthIndex = Number(day.date.slice(5, 7)) - 1;
@@ -507,57 +643,111 @@ export function computeWrappedReport({
     }
 
     const wd = weekdayUtc(day.date);
-    weekdayTotals[wd] += day.tokens;
+    weekdayBuckets[wd].tokens += day.tokens;
+    weekdayBuckets[wd].cost += day.cost;
+    weekdayBuckets[wd].activeDays += 1;
 
-    if (!busiestDayAcc || day.tokens > busiestDayAcc.tokens) {
-      busiestDayAcc = day;
+    const weekStartRaw = isoWeekStartUtc(day.date);
+    const weekStart = weekStartRaw < yearStart ? yearStart : weekStartRaw;
+    const weekEndRaw = addDaysUtc(weekStartRaw, 6);
+    const weekEnd = weekEndRaw > yearEnd ? yearEnd : weekEndRaw;
+    const weekEntry = weekAgg.get(weekStartRaw) ?? {
+      startDate: weekStart,
+      endDate: weekEnd,
+      tokens: 0,
+      cost: 0,
+      activeDays: 0,
+    };
+    weekEntry.tokens += day.tokens;
+    weekEntry.cost += day.cost;
+    weekEntry.activeDays += 1;
+    weekAgg.set(weekStartRaw, weekEntry);
+
+    if (day.activeTimeMs > 0) {
+      trackedActiveTimeDays += 1;
+      if (!longestActiveDay || day.activeTimeMs > longestActiveDay.activeTimeMs) {
+        longestActiveDay = { date: day.date, activeTimeMs: day.activeTimeMs };
+      }
+    }
+
+    cumulativeTokens += day.tokens;
+    while (
+      nextMilestoneIdx < TOKEN_MILESTONE_THRESHOLDS.length &&
+      cumulativeTokens >= TOKEN_MILESTONE_THRESHOLDS[nextMilestoneIdx]
+    ) {
+      milestones.push({
+        threshold: TOKEN_MILESTONE_THRESHOLDS[nextMilestoneIdx],
+        date: day.date,
+        cumulativeTokens,
+      });
+      nextMilestoneIdx += 1;
     }
   }
 
+  // Quartile levels for 2026 calendar heatmap
+  const sortedDayTokens = activeDaysList.map((d) => d.tokens).sort((a, b) => a - b);
+  const quartile = (p: number) =>
+    sortedDayTokens[Math.min(sortedDayTokens.length - 1, Math.floor(p * sortedDayTokens.length))] ?? 0;
+  const [q1, q2, q3] = [quartile(0.25), quartile(0.5), quartile(0.75)];
+  const dailyCalendar: WrappedCalendarDay[] = activeDaysList.map((day) => {
+    const level: 1 | 2 | 3 | 4 =
+      day.tokens <= q1 ? 1 : day.tokens <= q2 ? 2 : day.tokens <= q3 ? 3 : 4;
+    return {
+      date: day.date,
+      tokens: day.tokens,
+      cost: Math.round(day.cost * 10000) / 10000,
+      messages: day.messages,
+      topModel: topMapKey(day.models),
+      level,
+    };
+  });
+
+  // Peak month + monthly top model/client
   let peakMonth: number | null = null;
   let peakMonthTokens = 0;
   for (let i = 0; i < 12; i++) {
-    const topModelEntry = Array.from(monthModelAgg[i].entries()).sort(
-      (a, b) => b[1] - a[1],
-    )[0];
-    const topClientEntry = Array.from(monthClientAgg[i].entries()).sort(
-      (a, b) => b[1] - a[1],
-    )[0];
-    months[i].topModel = topModelEntry?.[0] ?? null;
-    months[i].topClient = topClientEntry?.[0] ?? null;
+    months[i].topModel = topMapKey(monthModelAgg[i]);
+    months[i].topClient = topMapKey(monthClientAgg[i]);
     if (months[i].tokens > peakMonthTokens) {
       peakMonthTokens = months[i].tokens;
       peakMonth = i + 1;
     }
   }
 
-  // Busiest day
-  const busiestDay: WrappedBusiestDay | null = busiestDayAcc
+  // Top 5 busiest days & #1 busiest day
+  const topDays: WrappedBusiestDay[] = [...activeDaysList]
+    .sort((a, b) => b.tokens - a.tokens || b.cost - a.cost)
+    .slice(0, 5)
+    .map(toBusiestDay);
+  const busiestDay = topDays[0] ?? null;
+
+  // Busiest week
+  const busiestWeekRaw = Array.from(weekAgg.values()).sort(
+    (a, b) => b.tokens - a.tokens || b.cost - a.cost,
+  )[0];
+  const busiestWeek: WrappedBusiestWeek | null = busiestWeekRaw
     ? {
-        date: busiestDayAcc.date,
-        tokens: busiestDayAcc.tokens,
-        cost: busiestDayAcc.cost,
-        messages: busiestDayAcc.messages,
-        topModel:
-          Array.from(busiestDayAcc.models.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ??
-          null,
-        topClient:
-          Array.from(busiestDayAcc.clients.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ??
-          null,
+        ...busiestWeekRaw,
+        cost: Math.round(busiestWeekRaw.cost * 10000) / 10000,
       }
     : null;
 
-  // Longest streak
-  const longestStreak = computeLongestStreak(sortedDates);
+  // Streaks
+  const { longest: longestStreak, streaksOverWeek } = computeStreaks(sortedDates);
 
-  // Weekday & weekend share
-  const weekendTokens = weekdayTotals[0] + weekdayTotals[6];
+  // Weekday breakdown & weekend share
+  const weekdays: WrappedWeekdayBucket[] = weekdayBuckets.map((b) => ({
+    ...b,
+    cost: Math.round(b.cost * 10000) / 10000,
+    share: totalTokens > 0 ? (b.tokens / totalTokens) * 100 : 0,
+  }));
+  const weekendTokens = weekdayBuckets[0].tokens + weekdayBuckets[6].tokens;
   const weekendShare = totalTokens > 0 ? (weekendTokens / totalTokens) * 100 : 0;
   let busiestWeekday: number | null = null;
   if (totalTokens > 0) {
     let bestWd = 0;
     for (let i = 1; i < 7; i++) {
-      if (weekdayTotals[i] > weekdayTotals[bestWd]) bestWd = i;
+      if (weekdayBuckets[i].tokens > weekdayBuckets[bestWd].tokens) bestWd = i;
     }
     busiestWeekday = bestWd;
   }
@@ -586,6 +776,25 @@ export function computeWrappedReport({
       cacheRead: m.cacheRead,
       messages: m.messages,
       share: totalModelTokens > 0 ? (m.tokens / totalModelTokens) * 100 : 0,
+    }))
+    .sort((a, b) => b.tokens - a.tokens || b.cost - a.cost);
+
+  // Provider breakdown inferred from models
+  const providerAgg = new Map<WrappedProviderId, { tokens: number; cost: number }>();
+  for (const m of models) {
+    const provider = inferWrappedProvider(m.model);
+    const entry = providerAgg.get(provider) ?? { tokens: 0, cost: 0 };
+    entry.tokens += m.tokens;
+    entry.cost += m.cost;
+    providerAgg.set(provider, entry);
+  }
+  const providers: WrappedProviderStat[] = Array.from(providerAgg.entries())
+    .filter(([, p]) => p.tokens > 0)
+    .map(([provider, p]) => ({
+      provider,
+      tokens: p.tokens,
+      cost: Math.round(p.cost * 10000) / 10000,
+      share: totalModelTokens > 0 ? (p.tokens / totalModelTokens) * 100 : 0,
     }))
     .sort((a, b) => b.tokens - a.tokens || b.cost - a.cost);
 
@@ -648,16 +857,18 @@ export function computeWrappedReport({
   // Cache stats & estimated savings
   const promptTotal = inputTokens + cacheReadTokens + cacheWriteTokens;
   const cacheHitRate = promptTotal > 0 ? (cacheReadTokens / promptTotal) * 100 : 0;
+  const reuseMultiplier =
+    inputTokens > 0 ? Math.round((cacheReadTokens / inputTokens) * 10) / 10 : 0;
 
   let estimatedSavingsUsd = 0;
   let accountedCacheRead = 0;
   for (const m of models) {
     if (m.cacheRead > 0) {
-      estimatedSavingsUsd += (m.cacheRead / 1_000_000) * estimateModelCacheSavingsPerMillion(m.model);
+      estimatedSavingsUsd +=
+        (m.cacheRead / 1_000_000) * estimateModelCacheSavingsPerMillion(m.model);
       accountedCacheRead += m.cacheRead;
     }
   }
-  // Account for any cacheRead that wasn't broken down per model
   const residualCacheRead = Math.max(0, cacheReadTokens - accountedCacheRead);
   if (residualCacheRead > 0) {
     estimatedSavingsUsd += (residualCacheRead / 1_000_000) * 1.0;
@@ -668,6 +879,30 @@ export function computeWrappedReport({
     cacheWriteTokens,
     cacheHitRate,
     estimatedSavingsUsd: Math.round(estimatedSavingsUsd * 100) / 100,
+    reuseMultiplier,
+  };
+
+  // Averages & Scale equivalences
+  const activeDaysCount = activeDaysList.length;
+  const averages: WrappedAverages = {
+    tokensPerActiveDay: activeDaysCount > 0 ? Math.round(totalTokens / activeDaysCount) : 0,
+    costPerActiveDay:
+      activeDaysCount > 0 ? Math.round((totalCost / activeDaysCount) * 100) / 100 : 0,
+    tokensPerMessage: totalMessages > 0 ? Math.round(totalTokens / totalMessages) : 0,
+    activeTimePerTrackedDayMs:
+      trackedActiveTimeDays > 0 ? Math.round(activeTimeMs / trackedActiveTimeDays) : 0,
+  };
+
+  const generatedTokens = outputTokens + reasoningTokens;
+  const estimatedOutputWords = Math.round(generatedTokens * 0.75);
+  const equivalentNovels = Math.round((estimatedOutputWords / 80_000) * 10) / 10;
+  const equivalentBooksRead =
+    Math.round(((promptTotal * 0.75) / 100_000) * 10) / 10;
+
+  const scale: WrappedScaleMetrics = {
+    estimatedOutputWords,
+    equivalentNovels,
+    equivalentBooksRead,
   };
 
   // Global 2026 standing
@@ -686,7 +921,7 @@ export function computeWrappedReport({
   const nonCacheTokens = inputTokens + outputTokens + reasoningTokens;
   const persona = classifyPersona({
     totalTokens,
-    activeDays: activeDaysList.length,
+    activeDays: activeDaysCount,
     longestStreakDays: longestStreak?.days ?? 0,
     distinctClients: clients.length,
     topClientShare: clients[0]?.share ?? 0,
@@ -714,24 +949,37 @@ export function computeWrappedReport({
       cacheWriteTokens,
       reasoningTokens,
       totalMessages,
-      activeDays: activeDaysList.length,
+      activeDays: activeDaysCount,
       activeTimeMs,
+      trackedActiveTimeDays,
       distinctClients: clients.length,
       distinctModels: models.length,
     },
     firstActiveDate,
     lastActiveDate,
+    firstDay,
     months,
     peakMonth,
+    weekdays,
+    dailyCalendar,
     quarters,
     modelShift,
     busiestDay,
+    topDays,
+    busiestWeek,
+    longestActiveDay,
+    milestones,
     longestStreak,
+    streaksOverWeek,
     cache,
+    averages,
+    scale,
+    ecosystem,
     busiestWeekday,
     weekendShare,
     clients,
     models,
+    providers,
     persona,
   };
 }

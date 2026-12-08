@@ -23,6 +23,7 @@ export function wrappedOgImageUrl(
   report: WrappedReport,
   locale: Locale,
   personaTitle: string,
+  theme: "navy" | "paper" = "navy",
 ): string {
   const displayName = report.user.displayName?.trim() || report.user.username;
   return ogImageUrl({
@@ -41,6 +42,7 @@ export function wrappedOgImageUrl(
     clients: report.clients.slice(0, 6).map((c) => c.client).join(","),
     months: encodeWrappedMonths(report.months),
     asOf: report.refresh.cacheBucket,
+    theme: theme === "paper" ? "paper" : null,
     locale,
   });
 }

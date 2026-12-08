@@ -418,22 +418,79 @@ function ProfileCard({
   );
 }
 
-const NAVY_BG = "#0D1729";
-const NAVY_CARD = "#13223D";
-const NAVY_BORDER = "#243A5E";
-const NAVY_INK = "#F8FAFC";
-const NAVY_MUTED = "#94A3B8";
-const NAVY_ACCENT = "#60A5FA";
-const CACHE_GOLD = "#F4B740";
+interface WrappedPalette {
+  bg: string;
+  card: string;
+  border: string;
+  ink: string;
+  muted: string;
+  cobalt: string;
+  gold: string;
+  goldBg: string;
+  goldBorder: string;
+  personaText: string;
+  personaBg: string;
+  personaBorder: string;
+  barEmpty: string;
+  watermark: string;
+  bloomA: string;
+  bloomB: string;
+}
 
-function WrappedLogoTile({ client, size = 40 }: { client: string; size?: number }) {
+const WRAPPED_NAVY_PALETTE: WrappedPalette = {
+  bg: "#0D1729",
+  card: "#13223D",
+  border: "#243A5E",
+  ink: "#F8FAFC",
+  muted: "#94A3B8",
+  cobalt: "#60A5FA",
+  gold: "#F4B740",
+  goldBg: "rgba(244, 183, 64, 0.12)",
+  goldBorder: "rgba(244, 183, 64, 0.35)",
+  personaText: "#BFDBFE",
+  personaBg: "rgba(96, 165, 250, 0.14)",
+  personaBorder: "rgba(96, 165, 250, 0.35)",
+  barEmpty: "rgba(148, 163, 184, 0.18)",
+  watermark: "rgba(248, 250, 252, 0.16)",
+  bloomA: "radial-gradient(circle, rgba(47,111,219,0.34) 0%, rgba(47,111,219,0) 64%)",
+  bloomB: "radial-gradient(circle, rgba(244,183,64,0.16) 0%, rgba(244,183,64,0) 65%)",
+};
+
+const WRAPPED_PAPER_PALETTE: WrappedPalette = {
+  bg: "#FBFBFA",
+  card: "#FFFFFF",
+  border: "#E5E4DF",
+  ink: "#181B22",
+  muted: "#646974",
+  cobalt: "#2F6FDB",
+  gold: "#B47409",
+  goldBg: "rgba(180, 116, 9, 0.08)",
+  goldBorder: "rgba(180, 116, 9, 0.28)",
+  personaText: "#1E4FA8",
+  personaBg: "rgba(47, 111, 219, 0.09)",
+  personaBorder: "rgba(47, 111, 219, 0.26)",
+  barEmpty: "#ECEEEB",
+  watermark: "rgba(24, 27, 34, 0.10)",
+  bloomA: "radial-gradient(circle, rgba(47,111,219,0.14) 0%, rgba(47,111,219,0) 62%)",
+  bloomB: "radial-gradient(circle, rgba(212,155,42,0.12) 0%, rgba(212,155,42,0) 62%)",
+};
+
+function WrappedLogoTile({
+  client,
+  size = 40,
+  palette,
+}: {
+  client: string;
+  size?: number;
+  palette: WrappedPalette;
+}) {
   const logo = getEmbedClientLogo(client);
   if (!logo) return null;
-  const fill = /\bfill=/.test(logo.rootAttrs) ? "" : ` fill="${NAVY_INK}"`;
+  const fill = /\bfill=/.test(logo.rootAttrs) ? "" : ` fill="${palette.ink}"`;
   const rootAttrs = logo.mono
-    ? logo.rootAttrs.replaceAll("currentColor", NAVY_INK)
+    ? logo.rootAttrs.replaceAll("currentColor", palette.ink)
     : logo.rootAttrs;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="${logo.viewBox}"${rootAttrs ? ` ${rootAttrs}` : ""}${fill}>${logo.body.replaceAll("currentColor", NAVY_INK)}</svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="${logo.viewBox}"${rootAttrs ? ` ${rootAttrs}` : ""}${fill}>${logo.body.replaceAll("currentColor", palette.ink)}</svg>`;
   const uri = `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}`;
   const pad = Math.round(size * 0.22);
   return (
@@ -442,8 +499,8 @@ function WrappedLogoTile({ client, size = 40 }: { client: string; size?: number 
         width: size,
         height: size,
         borderRadius: 10,
-        background: NAVY_CARD,
-        border: `1px solid ${NAVY_BORDER}`,
+        background: palette.card,
+        border: `1px solid ${palette.border}`,
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -464,6 +521,7 @@ function WrappedCard({
   months,
   clients,
   locale,
+  palette,
   t,
 }: {
   name: string;
@@ -474,6 +532,7 @@ function WrappedCard({
   months: number[] | null;
   clients: string[];
   locale: Locale;
+  palette: WrappedPalette;
   t: Translator;
 }) {
   const isCjk = locale !== DEFAULT_LOCALE;
@@ -499,7 +558,7 @@ function WrappedCard({
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
           <Mark size={40} />
-          <span style={{ fontSize: 28, fontWeight: 600, letterSpacing: -0.7, color: NAVY_INK }}>
+          <span style={{ fontSize: 28, fontWeight: 600, letterSpacing: -0.7, color: palette.ink }}>
             Tokens
           </span>
         </div>
@@ -511,8 +570,8 @@ function WrappedCard({
             gap: 10,
             padding: "8px 18px",
             borderRadius: 999,
-            background: "rgba(244, 183, 64, 0.12)",
-            border: "1px solid rgba(244, 183, 64, 0.35)",
+            background: palette.goldBg,
+            border: `1px solid ${palette.goldBorder}`,
           }}
         >
           <div
@@ -520,7 +579,7 @@ function WrappedCard({
               width: 8,
               height: 8,
               borderRadius: 999,
-              background: CACHE_GOLD,
+              background: palette.gold,
               display: "flex",
             }}
           />
@@ -530,7 +589,7 @@ function WrappedCard({
               fontSize: 16,
               fontWeight: 600,
               letterSpacing: isCjk ? 0.5 : 1.4,
-              color: CACHE_GOLD,
+              color: palette.gold,
             }}
           >
             {t("og.wrapped.badge")}
@@ -550,7 +609,7 @@ function WrappedCard({
               alt=""
               style={{
                 borderRadius: 999,
-                border: `2px solid ${NAVY_BORDER}`,
+                border: `2px solid ${palette.border}`,
               }}
             />
           )}
@@ -562,7 +621,7 @@ function WrappedCard({
                   fontWeight: 600,
                   letterSpacing: -1.4,
                   lineHeight: 1.05,
-                  color: NAVY_INK,
+                  color: palette.ink,
                 }}
               >
                 {name}
@@ -572,9 +631,9 @@ function WrappedCard({
                   style={{
                     fontSize: 18,
                     fontWeight: 500,
-                    color: "#BFDBFE",
-                    background: "rgba(96, 165, 250, 0.14)",
-                    border: "1px solid rgba(96, 165, 250, 0.35)",
+                    color: palette.personaText,
+                    background: palette.personaBg,
+                    border: `1px solid ${palette.personaBorder}`,
                     padding: "6px 14px",
                     borderRadius: 999,
                   }}
@@ -583,7 +642,7 @@ function WrappedCard({
                 </span>
               )}
             </div>
-            <span style={{ fontFamily: MONO, fontSize: 21, color: NAVY_MUTED }}>
+            <span style={{ fontFamily: MONO, fontSize: 21, color: palette.muted }}>
               @{handle}
             </span>
           </div>
@@ -592,7 +651,7 @@ function WrappedCard({
         {clients.length > 0 && (
           <div style={{ display: "flex", gap: 8 }}>
             {clients.map((client) => (
-              <WrappedLogoTile key={client} client={client} size={44} />
+              <WrappedLogoTile key={client} client={client} size={44} palette={palette} />
             ))}
           </div>
         )}
@@ -605,8 +664,8 @@ function WrappedCard({
             key={stat.label}
             style={{
               flex: 1,
-              background: NAVY_CARD,
-              border: `1px solid ${NAVY_BORDER}`,
+              background: palette.card,
+              border: `1px solid ${palette.border}`,
               borderRadius: 16,
               padding: "20px 24px",
               display: "flex",
@@ -619,7 +678,7 @@ function WrappedCard({
                 fontSize: 15,
                 fontWeight: 600,
                 letterSpacing: 1.2,
-                color: NAVY_MUTED,
+                color: palette.muted,
               }}
             >
               {stat.label}
@@ -632,10 +691,10 @@ function WrappedCard({
                 letterSpacing: isCjk ? -0.4 : -1.2,
                 color:
                   stat.accent === "gold"
-                    ? CACHE_GOLD
+                    ? palette.gold
                     : stat.accent === "cobalt"
-                      ? NAVY_ACCENT
-                      : NAVY_INK,
+                      ? palette.cobalt
+                      : palette.ink,
               }}
             >
               {stat.value}
@@ -655,7 +714,7 @@ function WrappedCard({
         }}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <span style={{ fontSize: 17, fontWeight: 500, color: NAVY_MUTED }}>
+          <span style={{ fontSize: 17, fontWeight: 500, color: palette.muted }}>
             {t("og.wrapped.monthly")}
           </span>
           <div style={{ display: "flex", alignItems: "flex-end", gap: 10, height: 66 }}>
@@ -679,10 +738,10 @@ function WrappedCard({
                       borderRadius: 4,
                       background:
                         val <= 0
-                          ? "rgba(148, 163, 184, 0.18)"
+                          ? palette.barEmpty
                           : isPeak
-                            ? CACHE_GOLD
-                            : NAVY_ACCENT,
+                            ? palette.gold
+                            : palette.cobalt,
                       display: "flex",
                     }}
                   />
@@ -690,7 +749,7 @@ function WrappedCard({
                     style={{
                       fontFamily: MONO,
                       fontSize: 12,
-                      color: isPeak ? CACHE_GOLD : NAVY_MUTED,
+                      color: isPeak ? palette.gold : palette.muted,
                     }}
                   >
                     {monthLetters[idx]}
@@ -708,13 +767,13 @@ function WrappedCard({
               fontSize: 42,
               fontWeight: 600,
               letterSpacing: -1.5,
-              color: "rgba(248, 250, 252, 0.16)",
+              color: palette.watermark,
               lineHeight: 0.9,
             }}
           >
             2026
           </span>
-          <span style={{ fontFamily: MONO, fontSize: 18, color: NAVY_MUTED }}>
+          <span style={{ fontFamily: MONO, fontSize: 18, color: palette.muted }}>
             tokens.ci/u/{handle}/wrapped/2026
           </span>
         </div>
@@ -789,6 +848,11 @@ export async function GET(request: Request) {
       .filter((client) => getEmbedClientLogo(client))
       .slice(0, 4);
 
+    const palette =
+      searchParams.get("theme") === "paper"
+        ? WRAPPED_PAPER_PALETTE
+        : WRAPPED_NAVY_PALETTE;
+
     return new ImageResponse(
       (
         <div
@@ -797,8 +861,8 @@ export async function GET(request: Request) {
             height: "100%",
             display: "flex",
             position: "relative",
-            background: NAVY_BG,
-            color: NAVY_INK,
+            background: palette.bg,
+            color: palette.ink,
             fontFamily: locale === DEFAULT_LOCALE ? SANS : `${SANS}, ${CJK}`,
           }}
         >
@@ -811,8 +875,7 @@ export async function GET(request: Request) {
               height: 820,
               borderRadius: 999,
               display: "flex",
-              background:
-                "radial-gradient(circle, rgba(47,111,219,0.34) 0%, rgba(47,111,219,0) 64%)",
+              background: palette.bloomA,
             }}
           />
           <div
@@ -824,8 +887,7 @@ export async function GET(request: Request) {
               height: 680,
               borderRadius: 999,
               display: "flex",
-              background:
-                "radial-gradient(circle, rgba(244,183,64,0.16) 0%, rgba(244,183,64,0) 65%)",
+              background: palette.bloomB,
             }}
           />
           <WrappedCard
@@ -837,6 +899,7 @@ export async function GET(request: Request) {
             months={decodeWrappedMonths(searchParams.get("months"))}
             clients={clients}
             locale={locale}
+            palette={palette}
             t={t}
           />
         </div>
