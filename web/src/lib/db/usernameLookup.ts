@@ -44,7 +44,9 @@ export function revalidateUsernamePaths(username: string): void {
 
   for (const variant of variants) {
     revalidatePath(`/u/${variant}`);
+    revalidatePath(`/u/${variant}/wrapped/2026`);
     revalidatePath(`/api/users/${variant}`);
+    revalidatePath(`/api/users/${variant}/wrapped/2026`);
     revalidatePath(`/api/users/${variant}/devices`);
     revalidatePath(`/api/embed/${variant}/svg`);
   }

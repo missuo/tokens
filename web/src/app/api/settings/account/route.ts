@@ -55,6 +55,7 @@ export async function DELETE(request: Request) {
       revalidateTag(`embed-user:${usernameCacheKey}`, "max");
       revalidateTag(`embed-user:${usernameCacheKey}:tokens`, "max");
       revalidateTag(`embed-user:${usernameCacheKey}:cost`, "max");
+      revalidateTag(`wrapped:${usernameCacheKey}`, "max");
 
       revalidatePath("/leaderboard");
       revalidatePath("/profile");

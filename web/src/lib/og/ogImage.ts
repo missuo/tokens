@@ -6,8 +6,44 @@
  * changes, or every edge keeps handing out the old artwork.
  */
 import type { DailyContribution } from "@/lib/types";
+import type { Locale } from "@/lib/i18n/config";
+import type { WrappedReport } from "@/lib/wrapped/types";
+import { encodeWrappedMonths } from "@/lib/wrapped/compute";
 
-export const OG_VERSION = "2";
+export const OG_VERSION = "3";
+
+/**
+ * Build the `/api/og` URL for a user's 2026 Wrapped share card.
+ *
+ * Carries `asOf` (`YYYY-MM-DD` while 2026 is live, `"final"` after Dec 31) so
+ * social crawlers and edge caches pick up the refreshed daily snapshot once a
+ * day until the year closes, while staying immutable within the same day.
+ */
+export function wrappedOgImageUrl(
+  report: WrappedReport,
+  locale: Locale,
+  personaTitle: string,
+): string {
+  const displayName = report.user.displayName?.trim() || report.user.username;
+  return ogImageUrl({
+    mode: "wrapped",
+    year: report.year,
+    title: displayName,
+    handle: report.user.username,
+    avatar: report.user.avatarUrl,
+    tokens: report.totals.totalTokens || null,
+    cost: report.totals.totalCost || null,
+    days: report.totals.activeDays || null,
+    topPct: report.standing?.topPercent ?? null,
+    rank: report.standing?.rank ?? null,
+    streak: report.longestStreak?.days ?? null,
+    persona: personaTitle,
+    clients: report.clients.slice(0, 6).map((c) => c.client).join(","),
+    months: encodeWrappedMonths(report.months),
+    asOf: report.refresh.cacheBucket,
+    locale,
+  });
+}
 
 /** Columns (weeks) in the profile card's activity strip. */
 export const OG_ACTIVITY_WEEKS = 52;

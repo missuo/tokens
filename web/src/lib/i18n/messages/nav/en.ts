@@ -6,6 +6,7 @@ const messages = {
   docs: "Docs",
   profile: "Profile",
   yourProfile: "Your profile",
+  wrapped2026: "2026 Wrapped",
   settings: "Settings",
   signIn: "Sign in",
   signOut: "Sign out",

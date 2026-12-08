@@ -4,7 +4,7 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTheme } from "next-themes";
-import { LogOutIcon, MenuIcon, MoonIcon, SettingsIcon, SunIcon, UserIcon } from "lucide-react";
+import { LogOutIcon, MenuIcon, MoonIcon, SettingsIcon, SparklesIcon, SunIcon, UserIcon } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -141,6 +141,12 @@ function UserMenu({ user, onSignOut }: { user: User; onSignOut: () => void }) {
           <DropdownMenuItem render={<Link href={localizeHref(`/u/${user.username}`, locale)} />}>
             <UserIcon />
             {t("nav.yourProfile")}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            render={<Link href={localizeHref(`/u/${user.username}/wrapped/2026`, locale)} />}
+          >
+            <SparklesIcon />
+            {t("nav.wrapped2026")}
           </DropdownMenuItem>
           <DropdownMenuItem render={<Link href={localizeHref("/settings", locale)} />}>
             <SettingsIcon />

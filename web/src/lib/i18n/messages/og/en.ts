@@ -27,6 +27,14 @@ const messages = {
     spent: "SPENT",
     rank: "RANK",
     activeDays: "ACTIVE DAYS",
+    topPercent: "STANDING",
+    streak: "STREAK",
+  },
+  wrapped: {
+    badge: "2026 YEAR IN REVIEW",
+    monthly: "2026 monthly rhythm",
+    topPercent: "Top {percent}%",
+    streakDays: "{days}d",
   },
 };
 

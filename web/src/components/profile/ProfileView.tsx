@@ -21,6 +21,7 @@ import { VerifiedBadge } from "@/components/ui/VerifiedBadge";
 import { CONTAINER } from "@/components/layout/Container";
 import { useLocale, useT } from "@/components/layout/LocaleProvider";
 import { SourceLogo } from "@/components/SourceLogo";
+import { ProfileWrappedBanner } from "@/components/wrapped/WrappedBanner";
 import { ProfileSocialLinks } from "./ProfileSocialLinks";
 import { cn } from "@/lib/utils";
 import { formatCurrency, formatNumber, formatPercent } from "@/lib/format";
@@ -351,6 +352,12 @@ export function ProfileView({
       </header>
 
       <Separator className="my-7" />
+
+      <ProfileWrappedBanner
+        username={user.username}
+        displayName={user.displayName}
+        className="mb-7"
+      />
 
       {/* ---- Headline figures ------------------------------------------ */}
       <section
