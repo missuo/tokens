@@ -1325,9 +1325,18 @@ mod tests {
 
     #[test]
     fn test_client_id_count() {
-        // 53 upstream clients plus this fork's Craft Agent, Qoder, kwwk and
-        // TRAE CLI and ARTEX.
+        // 53 upstream clients plus this fork's Craft Agent, Qoder, kwwk,
+        // TRAE CLI, and ARTEX.
         assert_eq!(ClientId::COUNT, 58);
+    }
+
+    #[test]
+    fn test_artex_client_registered_as_opt_in_source() {
+        let client = ClientId::from_str("artex").expect("artex client should be registered");
+        assert_eq!(client.display_name(), "ARTEX");
+        assert!(client.data().parse_local);
+        assert!(!client.data().submit_default);
+        assert!(!client.data().headless);
     }
 
     #[test]
