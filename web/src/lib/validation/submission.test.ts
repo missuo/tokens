@@ -182,6 +182,15 @@ function submission(extra: Record<string, unknown> = {}) {
   };
 }
 
+describe("client identifiers", () => {
+  test("factory-cloud client id validates", () => {
+    const payload = submission();
+    payload.summary.clients = ["factory-cloud"];
+    payload.contributions[0].clients[0].client = "factory-cloud";
+    expect(validateSubmission(payload).valid).toBe(true);
+  });
+});
+
 describe("MCP server names opt-in (#121)", () => {
   test("an old CLI's payload still validates, but its names are dropped", () => {
     const payload = submission({ mcpServers: ["example-internal-service"] });

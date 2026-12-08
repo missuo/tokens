@@ -2029,6 +2029,37 @@ fn parse_all_messages_streaming<S: MessageSink>(
         sessions::warp::parse_warp_file,
     );
 
+    // Factory Cloud cache admission depends on identity metadata inside the
+    // complete file, so it uses a full-content fingerprint rather than the
+    // sampled cache fingerprint used by append-oriented transcripts.
+    let factory_cloud_outcomes: Vec<CachedParseOutcome> = scan_result
+        .get(ClientId::FactoryCloud)
+        .par_iter()
+        .filter(|path| sessions::factory_cloud::usage_cache_is_eligible(path))
+        .map(|path| {
+            load_or_parse_source_with_fingerprint(
+                message_cache::CacheIdentity::for_client(ClientId::FactoryCloud),
+                path,
+                &source_cache,
+                pricing,
+                message_cache::SourceFingerprint::check_factory_cloud_path,
+                sessions::factory_cloud::parse_factory_cloud_file,
+            )
+        })
+        .collect();
+    let mut factory_cloud_seen: HashSet<String> = HashSet::new();
+    for outcome in factory_cloud_outcomes {
+        all_messages.extend(
+            outcome
+                .messages
+                .into_iter()
+                .filter(|message| should_keep_deduped_message(&mut factory_cloud_seen, message)),
+        );
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        }
+    }
+
     let grok_outcomes: Vec<CachedParseOutcome> = scan_result
         .get(ClientId::Grok)
         .par_iter()
@@ -3636,6 +3667,21 @@ impl<'a> GraphSink<'a> {
 
 impl MessageSink for GraphSink<'_> {
     fn accept(&mut self, message: UnifiedMessage) {
+        // Factory Cloud rows overlap Droid's locally logged usage and are
+        // org-wide aggregates, so submission carries them only on explicit
+        // client selection.
+        if matches!(self.requirement, GraphPricingRequirement::Submission)
+            && message.client == sessions::factory_cloud::CLIENT_ID
+            && self.filter.is_none_or(|options| {
+                !options
+                    .clients
+                    .as_ref()
+                    .is_some_and(|clients| clients.iter().any(|client| client == "factory-cloud"))
+            })
+        {
+            return;
+        }
+
         if let Some(options) = self.filter {
             if !message_passes_report_filter(&message, options) {
                 return;
@@ -4128,6 +4174,7 @@ fn parse_local_unified_messages_resolved(
     );
     Ok(filter_unified_messages(messages, &options))
 }
+
 #[doc(hidden)]
 pub async fn parse_local_unified_messages_with_pricing(
     options: LocalParseOptions,
