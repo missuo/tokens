@@ -770,12 +770,14 @@ fn parse_coco_traces(path: &Path) -> Vec<UnifiedMessage> {
             TRAE_CLI_AGENT
         };
 
+        // Anchor at span start so `sessionize()` computes `end = timestamp + duration_ms`
+        // without double-adding the duration.
         let (timestamp, duration_ms) = match span.start_time_us.filter(|&us| us > 0) {
             Some(start_us) => {
+                let start_ms = start_us / 1_000;
                 let dur_us = span.duration_us.unwrap_or(0).max(0);
-                let end_ms = start_us.saturating_add(dur_us) / 1_000;
-                let dur_ms = (dur_us > 0).then_some(dur_us / 1_000);
-                (end_ms, dur_ms)
+                let dur_ms = (dur_us >= 1_000).then_some(dur_us / 1_000);
+                (start_ms, dur_ms)
             }
             None => (fallback_timestamp, None),
         };
@@ -1079,7 +1081,7 @@ mod tests {
         assert_eq!(m0.tokens.output, 149);
         assert_eq!(m0.tokens.reasoning, 218);
         assert_eq!(m0.tokens.total(), 26_319);
-        assert_eq!(m0.timestamp, 1_778_847_751_572);
+        assert_eq!(m0.timestamp, 1_778_847_748_052);
         assert_eq!(m0.duration_ms, Some(3_520));
         assert_eq!(m0.agent.as_deref(), Some("TRAE CLI"));
         assert_eq!(
@@ -1175,5 +1177,21 @@ mod tests {
         let messages = parse_trae_cli_file(&trace_path);
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].tokens.total(), 120);
+    }
+
+    #[test]
+    fn legacy_coco_traces_use_start_anchored_timestamp_and_omit_sub_ms_duration() {
+        let dir = TempDir::new().unwrap();
+        let trace_path = dir.path().join("traces.jsonl");
+        let content = concat!(
+            r#"{"traceID":"t1","spanID":"sub_ms","operationName":"GPT-5.4","references":[],"startTime":1778847700123000,"duration":500,"tags":[{"key":"model.name","value":"GPT-5.4"},{"key":"usage.input_tokens","value":100},{"key":"usage.output_tokens","value":20}]}"#,
+            "\n",
+        );
+        std::fs::write(&trace_path, content).unwrap();
+
+        let messages = parse_trae_cli_file(&trace_path);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].timestamp, 1_778_847_700_123);
+        assert_eq!(messages[0].duration_ms, None);
     }
 }
