@@ -74,6 +74,10 @@ test("accepts ARTEX as a distinct client", () => {
   expect(validateSubmission(submissionAt("artex", 1)).valid).toBe(true);
 });
 
+test("accepts Devin Cloud as a client", () => {
+  expect(validateSubmission(submissionAt("devin-cloud", 1)).valid).toBe(true);
+});
+
 describe("per-client parser revision caps", () => {
   test("caps are pinned per client", () => {
     expect(maxSupportedParserRevision("codex")).toBe(4);
@@ -86,6 +90,7 @@ describe("per-client parser revision caps", () => {
     expect(maxSupportedParserRevision("antigravity")).toBe(2);
     expect(maxSupportedParserRevision("antigravity-cli")).toBe(2);
     expect(maxSupportedParserRevision("devin-desktop")).toBe(1);
+    expect(maxSupportedParserRevision("devin-cloud")).toBe(1);
     expect(maxSupportedParserRevision("claude")).toBe(1);
     // Prototype keys are not clients with a raised cap.
     expect(maxSupportedParserRevision("constructor")).toBe(1);

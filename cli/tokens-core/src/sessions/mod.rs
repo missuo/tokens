@@ -22,6 +22,7 @@ pub mod craft_agent;
 pub mod crush;
 pub mod cursor;
 pub mod devin;
+pub mod devin_cloud;
 pub mod droid;
 pub mod dsh;
 pub mod factory_cloud;

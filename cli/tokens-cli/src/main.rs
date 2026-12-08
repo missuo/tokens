@@ -5,6 +5,7 @@ mod cloud;
 mod commands;
 mod cursor;
 mod device;
+mod devin_cloud;
 mod factory_auth;
 mod factory_cloud;
 mod hindsight;
@@ -188,6 +189,11 @@ enum Commands {
     Amp {
         #[command(subcommand)]
         subcommand: AmpSubcommand,
+    },
+    #[command(about = "Devin Cloud analytics integration commands")]
+    DevinCloud {
+        #[command(subcommand)]
+        subcommand: DevinCloudSubcommand,
     },
     #[command(about = "Hindsight memory backend integration commands")]
     Hindsight {
@@ -424,6 +430,40 @@ enum FactoryCloudSubcommand {
             help = "Fetch the whole available history instead of the rolling refresh window"
         )]
         full: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum DevinCloudSubcommand {
+    #[command(about = "Save a Devin API key for analytics sync")]
+    Login {
+        #[arg(
+            long = "user",
+            value_name = "USER",
+            action = clap::ArgAction::Append,
+            help = "Restrict syncs to a user email or id; repeatable"
+        )]
+        users: Vec<String>,
+    },
+    #[command(about = "Remove cached Devin Cloud credentials")]
+    Logout {
+        #[arg(long, help = "Also delete cached Devin Cloud usage")]
+        purge_cache: bool,
+    },
+    #[command(about = "Show Devin Cloud sync status")]
+    Status {
+        #[arg(long, help = "Output as JSON")]
+        json: bool,
+    },
+    #[command(about = "Sync Devin Cloud analytics into local cache")]
+    Sync {
+        #[arg(
+            long,
+            help = "Refetch the full available history instead of the refresh window"
+        )]
+        full: bool,
+        #[arg(long, help = "Output as JSON")]
+        json: bool,
     },
 }
 
@@ -771,6 +811,7 @@ fn main() -> Result<()> {
         Some(Commands::Warp { subcommand }) => run_warp_command(subcommand),
         Some(Commands::FactoryCloud { subcommand }) => run_factory_cloud_command(subcommand),
         Some(Commands::Amp { subcommand }) => run_amp_command(subcommand),
+        Some(Commands::DevinCloud { subcommand }) => run_devin_cloud_command(subcommand),
         Some(Commands::Hindsight { subcommand }) => run_hindsight_command(subcommand),
         Some(Commands::DeleteSubmittedData) => run_delete_data_command(),
         Some(Commands::McpNames { subcommand }) => commands::mcp_names::run(subcommand),
@@ -873,6 +914,8 @@ pub enum ClientFilter {
     #[value(name = "trae-cli")]
     TraeCli,
     Artex,
+    #[value(name = "devin-cloud")]
+    DevinCloud,
     Synthetic,
 }
 
@@ -942,6 +985,7 @@ impl ClientFilter {
             Self::Kwwk => "kwwk",
             Self::TraeCli => "trae-cli",
             Self::Artex => "artex",
+            Self::DevinCloud => "devin-cloud",
             Self::Synthetic => "synthetic",
         }
     }
@@ -1014,6 +1058,7 @@ impl ClientFilter {
             Self::Kwwk => Some(ClientId::Kwwk),
             Self::TraeCli => Some(ClientId::TraeCli),
             Self::Artex => Some(ClientId::Artex),
+            Self::DevinCloud => Some(ClientId::DevinCloud),
             Self::Synthetic => None,
         }
     }
@@ -1082,6 +1127,7 @@ impl ClientFilter {
             ClientId::Kwwk => Self::Kwwk,
             ClientId::TraeCli => Self::TraeCli,
             ClientId::Artex => Self::Artex,
+            ClientId::DevinCloud => Self::DevinCloud,
         }
     }
 
@@ -1650,6 +1696,7 @@ fn submit_parser_revision(client: &str) -> u32 {
     match client {
         "codex" => 4,
         "devin-cli" => 2,
+        "devin-cloud" => 1,
         "hermes" => 2,
         "amp" => 2,
         "antigravity" | "antigravity-cli" => 2,
@@ -3125,6 +3172,33 @@ fn run_submit_command(
         }
     }
 
+    let include_devin_cloud = clients
+        .as_ref()
+        .is_some_and(|sources| sources.iter().any(|source| source == "devin-cloud"));
+    if include_devin_cloud && devin_cloud::has_credentials() {
+        say!("{}", t!("cli.submit.syncingDevinCloud").bright_black());
+        let had_devin_cloud_cache = devin_cloud::has_reportable_usage_cache();
+        let full_history_scan = since.is_none() && until.is_none() && year.is_none();
+        let rt_sync = Runtime::new()?;
+        let sync_result = rt_sync.block_on(devin_cloud::sync_devin_cloud_cache(full_history_scan));
+        if sync_result.synced {
+            say!(
+                "{}",
+                tr!(
+                    "cli.submit.devinCloudSynced",
+                    rows = sync_result.rows,
+                    token_rows = sync_result.token_rows
+                )
+                .bright_black()
+            );
+        } else if let Some(err) = sync_result.error {
+            say!(
+                "{}",
+                devin_cloud::sync_failure_warning(&err, had_devin_cloud_cache).yellow()
+            );
+        }
+    }
+
     if explicit_cursor_filter || explicit_warp_filter || explicit_hindsight_filter {
         let cursor_setup_warnings = setup_warnings(&clients);
         emit_cursor_setup_warnings(&cursor_setup_warnings);
@@ -3635,6 +3709,17 @@ fn run_hindsight_command(subcommand: HindsightSubcommand) -> Result<()> {
             json,
             home: None,
         }),
+    }
+}
+
+fn run_devin_cloud_command(subcommand: DevinCloudSubcommand) -> Result<()> {
+    match subcommand {
+        DevinCloudSubcommand::Login { users } => devin_cloud::run_devin_cloud_login(users),
+        DevinCloudSubcommand::Logout { purge_cache } => {
+            devin_cloud::run_devin_cloud_logout(purge_cache)
+        }
+        DevinCloudSubcommand::Status { json } => devin_cloud::run_devin_cloud_status(json),
+        DevinCloudSubcommand::Sync { full, json } => devin_cloud::run_devin_cloud_sync(json, full),
     }
 }
 
@@ -4520,6 +4605,7 @@ mod submit_parser_revisions {
         assert_eq!(submit_parser_revision("codex"), 4);
         // missuo/tokens#109: rows sharing a request_id count once.
         assert_eq!(submit_parser_revision("devin-cli"), 2);
+        assert_eq!(submit_parser_revision("devin-cloud"), 1);
         // missuo/tokens#129: usage moves off the session start day.
         assert_eq!(submit_parser_revision("hermes"), 2);
         // missuo/tokens#64: usage moves off the thread creation day.
@@ -4593,5 +4679,66 @@ mod client_filter_tests {
                 Some(client)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod devin_cloud_command_tests {
+    use super::*;
+
+    #[test]
+    fn clap_accepts_devin_cloud_commands() {
+        assert!(Cli::try_parse_from(["tokens", "devin-cloud", "status"]).is_ok());
+        assert!(Cli::try_parse_from(["tokens", "devin-cloud", "status", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["tokens", "devin-cloud", "sync"]).is_ok());
+        assert!(Cli::try_parse_from(["tokens", "devin-cloud", "sync", "--full"]).is_ok());
+        assert!(Cli::try_parse_from(["tokens", "devin-cloud", "logout"]).is_ok());
+    }
+
+    #[test]
+    fn devin_cloud_login_accepts_user_filters_but_not_key_arguments() {
+        let cli = Cli::try_parse_from([
+            "tokens",
+            "devin-cloud",
+            "login",
+            "--user",
+            "devin@example.com",
+            "--user",
+            "user-123",
+        ])
+        .expect("Devin Cloud login should accept repeated --user filters");
+        assert!(matches!(
+            cli.command,
+            Some(Commands::DevinCloud {
+                subcommand: DevinCloudSubcommand::Login { ref users },
+            }) if users.iter().map(String::as_str).eq(["devin@example.com", "user-123"])
+        ));
+
+        // Org secrets must not be accepted through shell history or process arguments.
+        let error = Cli::try_parse_from(["tokens", "devin-cloud", "login", "--key", "synthetic"])
+            .err()
+            .expect("Devin Cloud login should reject --key");
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
+    #[test]
+    fn devin_cloud_submit_requires_explicit_client_selection() {
+        let submit_flags = |args: &[&str]| {
+            let cli =
+                Cli::try_parse_from(["tokens", "submit"].into_iter().chain(args.iter().copied()))
+                    .unwrap();
+            let Some(Commands::Submit { clients, .. }) = cli.command else {
+                panic!("expected submit");
+            };
+            clients
+        };
+
+        let implicit_submit = build_client_filter_with_defaults(submit_flags(&[]), &[]);
+        assert!(implicit_submit.is_none());
+        assert!(!default_submit_clients().contains(&"devin-cloud".to_string()));
+
+        let explicit_submit =
+            build_client_filter_with_defaults(submit_flags(&["--client", "devin-cloud"]), &[]);
+        assert_eq!(explicit_submit, Some(vec!["devin-cloud".to_string()]));
     }
 }
