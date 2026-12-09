@@ -3905,15 +3905,15 @@ mod tests {
         let initial = parse_codex_file_incremental(file.path(), 0, CodexParseState::default());
         assert!(initial.messages.is_empty());
 
+        let appended = concat!(
+            r#"{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"own-thread","thread_settings":{"model":"gpt-5.5","service_tier":"priority"}}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":11,"output_tokens":5}}}}"#,
+            "\n"
+        );
         let mut reopened = file.reopen().unwrap();
         reopened.seek(SeekFrom::End(0)).unwrap();
-        writeln!(
-            reopened,
-            "{}\n{}",
-            r#"{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"own-thread","thread_settings":{"model":"gpt-5.5","service_tier":"priority"}}}"#,
-            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":11,"output_tokens":5}}}}"#
-        )
-        .unwrap();
+        reopened.write_all(appended.as_bytes()).unwrap();
         let state = bincode::deserialize(&bincode::serialize(&initial.state).unwrap()).unwrap();
 
         let incremental = parse_codex_file_incremental(file.path(), initial.consumed_offset, state);
