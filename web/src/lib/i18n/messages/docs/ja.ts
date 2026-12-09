@@ -24,6 +24,10 @@ const messages = {
       submittedSoFar: "送信済みの内容",
       everythingElse: "その他すべて",
       goPrivate: "非公開にして読み取りトークンを表示",
+      update: "最新版にアップデート",
+      updateGlobal: "グローバルインストールを更新",
+      restartService: "バックグラウンドサービスを再起動",
+      verifyVersion: "インストール済みバージョンを確認",
     },
   },
 
@@ -34,9 +38,16 @@ const messages = {
     macosNote:
       "{brewServices} がバックグラウンドエージェントを動かし続けるので、意識しなくても利用量は最新のまま保たれます。",
     linuxNote:
-      "{tokensServe} は送信処理をフォアグラウンドで実行します。systemd ユニットと組み合わせれば、再起動後も動かし続けられます。",
+      "インストーラーは {unitPath} を作成して {tokensServe} をバックグラウンド実行します。systemd がない環境では、お使いのサービスマネージャで {tokensServe} を起動してください。",
     windowsNote:
-      "npm から直接実行するので、何もグローバルにインストールしません。タイマー送信にはタスクスケジューラを使用してください。",
+      "npm から直接実行するので、何もグローバルにインストールしません。バックグラウンド送信にはグローバルインストールして自動送信を有効にしてください。",
+    updateHeading: "アップデート方法",
+    macosUpdateNote:
+      "バックグラウンドサービスを利用している場合は、更新後に {brewServices} で新しいバイナリへ切り替えてください。",
+    linuxUpdateNote:
+      "初回インストール時と同じユーザーでスクリプトを再実行（通常ユーザーは ~/.local/bin、root は /usr/local/bin に配置）し、サービスを再起動してください。systemd ユニットを編集している場合は上書きを防ぐため {noServiceEnv} を付け、特定バージョンに固定したい場合は {versionEnv} を指定します。",
+    windowsUpdateNote:
+      "{bunxCmd} は毎回最新版を取得します。タスクスケジューラ向けにグローバルインストールしている場合は上のコマンドで更新してください。",
   },
 
   iosApp: {

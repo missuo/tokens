@@ -76,12 +76,29 @@ const MACOS: readonly DocCommand[] = [
 const LINUX: readonly DocCommand[] = [
   { command: "curl -fsSL https://tokens.ci/install.sh | sh", noteKey: "docs.commands.notes.install" },
   { command: "tokens login", noteKey: "docs.commands.notes.linkGitHub" },
-  { command: "tokens serve", noteKey: "docs.commands.notes.submitAutomatically" },
+  { command: "systemctl --user enable --now tokens", noteKey: "docs.commands.notes.submitAutomatically" },
 ];
 
 const WINDOWS: readonly DocCommand[] = [
   { command: "bunx tokens-cli@latest login", noteKey: "docs.commands.notes.linkGitHub" },
   { command: "bunx tokens-cli@latest submit", noteKey: "docs.commands.notes.submitUsage" },
+];
+
+const MACOS_UPDATE: readonly DocCommand[] = [
+  { command: "brew upgrade owo-network/brew/tokens", noteKey: "docs.commands.notes.update" },
+  { command: "brew services restart tokens", noteKey: "docs.commands.notes.restartService" },
+  { command: "tokens --version", noteKey: "docs.commands.notes.verifyVersion" },
+];
+
+const LINUX_UPDATE: readonly DocCommand[] = [
+  { command: "curl -fsSL https://tokens.ci/install.sh | sh", noteKey: "docs.commands.notes.update" },
+  { command: "systemctl --user restart tokens", noteKey: "docs.commands.notes.restartService" },
+  { command: "tokens --version", noteKey: "docs.commands.notes.verifyVersion" },
+];
+
+const WINDOWS_UPDATE: readonly DocCommand[] = [
+  { command: "npm i -g tokens-cli@latest", noteKey: "docs.commands.notes.updateGlobal" },
+  { command: "tokens --version", noteKey: "docs.commands.notes.verifyVersion" },
 ];
 
 /**
@@ -281,15 +298,39 @@ export default async function DocsPage() {
                   brewServices: <code className={CODE}>brew services</code>,
                 })}
               </p>
+              <div className="mt-2 flex flex-col gap-2">
+                <h3 className="text-sm font-medium text-foreground">
+                  {t("docs.install.updateHeading")}
+                </h3>
+                <CommandBlock commands={MACOS_UPDATE} />
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  {richText(t("docs.install.macosUpdateNote"), {
+                    brewServices: <code className={CODE}>brew services restart tokens</code>,
+                  })}
+                </p>
+              </div>
             </TabsContent>
 
             <TabsContent value="linux" className="mt-4 flex flex-col gap-3">
               <CommandBlock commands={LINUX} />
               <p className="text-sm leading-relaxed text-muted-foreground">
                 {richText(t("docs.install.linuxNote"), {
+                  unitPath: <code className={CODE}>~/.config/systemd/user/tokens.service</code>,
                   tokensServe: <code className={CODE}>tokens serve</code>,
                 })}
               </p>
+              <div className="mt-2 flex flex-col gap-2">
+                <h3 className="text-sm font-medium text-foreground">
+                  {t("docs.install.updateHeading")}
+                </h3>
+                <CommandBlock commands={LINUX_UPDATE} />
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  {richText(t("docs.install.linuxUpdateNote"), {
+                    noServiceEnv: <code className={CODE}>TOKENS_NO_SERVICE=1</code>,
+                    versionEnv: <code className={CODE}>TOKENS_VERSION</code>,
+                  })}
+                </p>
+              </div>
             </TabsContent>
 
             <TabsContent value="windows" className="mt-4 flex flex-col gap-3">
@@ -297,6 +338,17 @@ export default async function DocsPage() {
               <p className="text-sm leading-relaxed text-muted-foreground">
                 {t("docs.install.windowsNote")}
               </p>
+              <div className="mt-2 flex flex-col gap-2">
+                <h3 className="text-sm font-medium text-foreground">
+                  {t("docs.install.updateHeading")}
+                </h3>
+                <CommandBlock commands={WINDOWS_UPDATE} />
+                <p className="text-sm leading-relaxed text-muted-foreground">
+                  {richText(t("docs.install.windowsUpdateNote"), {
+                    bunxCmd: <code className={CODE}>bunx tokens-cli@latest</code>,
+                  })}
+                </p>
+              </div>
             </TabsContent>
           </Tabs>
         </Section>

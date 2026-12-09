@@ -214,7 +214,7 @@
   "top.cursor.readResponseFailed": "无法读取 Cursor API 响应 - 运行 `tokens cursor login` 重新认证（{error}）",
   "top.cursor.readSessionToken": "读取会话 token 失败",
   "top.cursor.serializeCacheFailed": "序列化 Cursor 用量事件缓存失败",
-  "top.cursor.sessionExpired": "Cursor 会话已过期。请运行 'bunx tokens@latest cursor login' 重新认证。",
+  "top.cursor.sessionExpired": "Cursor 会话已过期。请运行 'tokens cursor login' 重新认证。",
   "top.cursor.sessionStatus": "会话：{status}",
   "top.cursor.sessionTokenExpiredInvalid": "会话 token 已过期或无效",
   "top.cursor.sessionValid": "会话：有效",

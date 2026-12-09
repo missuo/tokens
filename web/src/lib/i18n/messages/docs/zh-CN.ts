@@ -23,6 +23,10 @@ const messages = {
       submittedSoFar: "已提交的内容",
       everythingElse: "其余全部命令",
       goPrivate: "转为私密并打印一个读取令牌",
+      update: "升级到最新版本",
+      updateGlobal: "升级全局安装",
+      restartService: "重启后台服务",
+      verifyVersion: "确认当前版本",
     },
   },
 
@@ -33,9 +37,16 @@ const messages = {
     macosNote:
       "{brewServices} 会让一个后台代理保持运行，用量因此自动保持最新，无需你操心。",
     linuxNote:
-      "{tokensServe} 在前台运行提交程序；配合一个 systemd unit，让它在重启后依然存活。",
+      "安装脚本会自动创建 {unitPath} 以便在后台运行 {tokensServe}；如果没有 systemd，可以用你自己的服务管理器运行 {tokensServe}。",
     windowsNote:
-      "直接从 npm 运行，不会全局安装任何东西。用一个计划任务（Scheduled Task）定时提交。",
+      "直接从 npm 运行，不会全局安装任何东西。如需后台定时提交，可全局安装后启用自动提交计划任务。",
+    updateHeading: "升级 CLI",
+    macosUpdateNote:
+      "如果启用了后台服务，升级后运行 {brewServices} 让后台进程切换到新版本。",
+    linuxUpdateNote:
+      "请使用与首次安装相同的用户重新运行安装脚本（普通用户安装到 ~/.local/bin，root 安装到 /usr/local/bin），然后重启服务生效。若修改过 systemd unit 配置，请附加 {noServiceEnv} 避免覆盖；也可以通过 {versionEnv} 指定版本。",
+    windowsUpdateNote:
+      "{bunxCmd} 每次都会自动拉取最新版本；如果为计划任务做了全局安装，请使用上面的命令升级。",
   },
 
   iosApp: {

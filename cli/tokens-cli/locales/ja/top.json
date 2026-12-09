@@ -214,7 +214,7 @@
   "top.cursor.readResponseFailed": "Cursor API の応答を読めませんでした。`tokens cursor login` で再認証してください（{error}）",
   "top.cursor.readSessionToken": "セッショントークンの読み込みに失敗しました",
   "top.cursor.serializeCacheFailed": "Cursor の使用イベントキャッシュのシリアライズに失敗しました",
-  "top.cursor.sessionExpired": "Cursor のセッションが期限切れです。'bunx tokens@latest cursor login' で再認証してください。",
+  "top.cursor.sessionExpired": "Cursor のセッションが期限切れです。'tokens cursor login' で再認証してください。",
   "top.cursor.sessionStatus": "セッション：{status}",
   "top.cursor.sessionTokenExpiredInvalid": "セッショントークンが期限切れか無効です",
   "top.cursor.sessionValid": "セッション：有効",

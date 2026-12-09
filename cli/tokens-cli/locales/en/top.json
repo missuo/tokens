@@ -214,7 +214,7 @@
   "top.cursor.readResponseFailed": "Could not read the Cursor API response - run `tokens cursor login` to re-authenticate ({error})",
   "top.cursor.readSessionToken": "Failed to read session token",
   "top.cursor.serializeCacheFailed": "Failed to serialize Cursor usage events cache",
-  "top.cursor.sessionExpired": "Cursor session expired. Please run 'bunx tokens@latest cursor login' to re-authenticate.",
+  "top.cursor.sessionExpired": "Cursor session expired. Please run 'tokens cursor login' to re-authenticate.",
   "top.cursor.sessionStatus": "Session: {status}",
   "top.cursor.sessionTokenExpiredInvalid": "Session token expired or invalid",
   "top.cursor.sessionValid": "Session: Valid",
