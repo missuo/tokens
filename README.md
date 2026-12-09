@@ -390,6 +390,34 @@ The task runs `tokensw.exe`, a windowless launcher installed next to
 `tokens.exe`. A task registered by an older version that still runs
 `tokens.exe` is switched over automatically on its next run.
 
+### Updating the CLI
+
+- **macOS (Homebrew):**
+
+  ```sh
+  brew upgrade owo-network/brew/tokens
+  brew services restart tokens      # if the background service is running
+  ```
+
+- **Linux (`install.sh`):** re-run the installer as the same user who installed it (`~/.local/bin` for non-root, `/usr/local/bin` for root), then restart the systemd user service so the running daemon picks up the new binary:
+
+  ```sh
+  curl -fsSL https://tokens.ci/install.sh | sh
+  systemctl --user restart tokens
+  ```
+
+  If you edited `~/.config/systemd/user/tokens.service`, pass `TOKENS_NO_SERVICE=1` (`curl -fsSL https://tokens.ci/install.sh | TOKENS_NO_SERVICE=1 sh`) so the installer leaves your unit file intact. Set `TOKENS_VERSION=vX.Y.Z` to install a specific release.
+
+- **Windows (global install):**
+
+  ```sh
+  npm i -g tokens-cli@latest        # or: bun add -g tokens-cli@latest
+  ```
+
+  One-off `bunx tokens-cli@latest` / `npx tokens-cli@latest` invocations always use the latest release.
+
+Check the installed version afterwards with `tokens --version`.
+
 ### Private mode
 
 ```sh

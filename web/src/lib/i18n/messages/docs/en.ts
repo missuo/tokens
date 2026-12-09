@@ -41,6 +41,10 @@ const messages = {
       submittedSoFar: "what has been submitted",
       everythingElse: "everything else",
       goPrivate: "go private and print a read token",
+      update: "update to the latest release",
+      updateGlobal: "update a global install",
+      restartService: "restart the background service",
+      verifyVersion: "confirm the installed version",
     },
   },
 
@@ -51,9 +55,16 @@ const messages = {
     macosNote:
       "{brewServices} keeps a background agent running, so your usage stays current without you thinking about it.",
     linuxNote:
-      "{tokensServe} runs the submitter in the foreground; pair it with a systemd unit to keep it alive across reboots.",
+      "The installer writes {unitPath} to run {tokensServe} in the background. Without systemd, run {tokensServe} with your own service manager.",
     windowsNote:
-      "Runs straight from npm, so nothing is installed globally. Use a Scheduled Task to submit on a timer.",
+      "Runs straight from npm, so nothing is installed globally. For background submission, install globally with npm or bun and enable autosubmit.",
+    updateHeading: "Updating",
+    macosUpdateNote:
+      "Restart with {brewServices} if the background agent is running so it picks up the new binary.",
+    linuxUpdateNote:
+      "Re-run the installer as the same user who installed it (it installs to ~/.local/bin for regular users and /usr/local/bin for root), then restart the service. Pass {noServiceEnv} to preserve custom edits to the systemd unit, or set {versionEnv} to pin a specific release.",
+    windowsUpdateNote:
+      "{bunxCmd} always fetches the latest release on its own; use the command above if you installed globally for Task Scheduler.",
   },
 
   iosApp: {
