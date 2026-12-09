@@ -3481,7 +3481,9 @@ fn parse_all_messages_streaming<S: MessageSink>(
     ));
 
     if include_all || flush_context.requested.contains(ClientId::Artex.as_str()) {
-        all_messages.extend(sessions::artex::scan(use_env_roots));
+        let mut artex_messages = sessions::artex::scan(use_env_roots);
+        apply_pricing_to_messages(&mut artex_messages, pricing);
+        all_messages.extend(artex_messages);
     }
 
     if include_synthetic {
@@ -11566,6 +11568,69 @@ mod tests {
             Some(&pricing)
         )
         .is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn artex_scan_estimates_cost_for_priced_models_without_changing_token_counts() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let config_path = home.path().join("config.json");
+        std::fs::write(
+            &config_path,
+            r#"{"database":{"host":"127.0.0.1","port":5432,"user":"artex","dbname":"artex"}}"#,
+        )
+        .unwrap();
+        let psql_dir = home.path().join("pgsql/bin");
+        std::fs::create_dir_all(&psql_dir).unwrap();
+        let psql = psql_dir.join("psql");
+        std::fs::write(
+            &psql,
+            r#"#!/bin/sh
+cat <<'USAGE'
+{"id":1,"timestamp":1796578200000,"model":"deepseek-v4.1-flash","task_key":null,"input_tokens":100,"output_tokens":20,"cache_read":60,"cache_write":0}
+{"id":2,"timestamp":1796578200001,"model":"unpriced-artex-fixture","task_key":null,"input_tokens":100,"output_tokens":20,"cache_read":60,"cache_write":0}
+USAGE
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(psql, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut env = paths::test_env::EnvGuard::capture(&["TOKENS_ARTEX_CONFIG"]);
+        env.set("TOKENS_ARTEX_CONFIG", config_path);
+
+        let pricing = pricing::PricingService::new(
+            HashMap::from([(
+                "deepseek/deepseek-v4.1-flash".into(),
+                pricing::ModelPricing {
+                    input_cost_per_token: Some(0.0001),
+                    output_cost_per_token: Some(0.0002),
+                    cache_read_input_token_cost: Some(0.00002),
+                    ..Default::default()
+                },
+            )]),
+            HashMap::new(),
+        );
+        let messages = parse_all_messages_with_pricing_with_cache_policy(
+            home.path().to_str().unwrap(),
+            &["artex".to_string()],
+            Some(&pricing),
+            true,
+            &scanner::ScannerSettings::default(),
+            SourceCachePolicy::InMemory,
+        );
+
+        let [priced, unpriced] = messages.as_slice() else {
+            panic!("expected the priced and unpriced ledger rows");
+        };
+        assert_eq!(priced.tokens.total(), 120);
+        assert_eq!(priced.tokens.cache_read, 60);
+        assert_eq!(priced.cost_source, sessions::CostSource::Estimated);
+        assert!((priced.cost - 0.0092).abs() < 1e-12);
+        assert_eq!(unpriced.tokens.total(), 120);
+        assert_eq!(unpriced.cost_source, sessions::CostSource::Unknown);
+        assert_eq!(unpriced.cost, 0.0);
     }
 
     #[test]
