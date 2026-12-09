@@ -260,6 +260,8 @@ pub(crate) struct CodexParseState {
     #[serde(default)]
     pub turn_speed: Option<ModelSpeed>,
     #[serde(default)]
+    pub pending_turn_settings: bool,
+    #[serde(default)]
     pub current_turn_start_ms: Option<i64>,
     #[serde(default)]
     pub last_accepted_token_timestamp_ms: Option<i64>,
@@ -352,6 +354,15 @@ pub(crate) struct CodexParseState {
     /// A response immediately followed by `compacted`, awaiting its snapshot.
     #[serde(default)]
     pub pending_compaction: Option<(CodexTotals, String, bool)>,
+}
+
+impl CodexParseState {
+    fn selected_speed_for_current_model(&self) -> Option<ModelSpeed> {
+        self.selected_speed
+            .as_ref()
+            .filter(|selection| self.current_model.as_ref() == Some(&selection.model))
+            .cloned()
+    }
 }
 
 /// Dedup-key prefix of usage read from a `codex exec --json` capture.
@@ -533,6 +544,7 @@ fn parse_codex_reader<R: BufRead>(
             continue;
         }
 
+        let pending_turn_settings = std::mem::take(&mut state.pending_turn_settings);
         let mut handled = false;
         buffer.clear();
         buffer.extend_from_slice(trimmed.as_bytes());
@@ -552,6 +564,8 @@ fn parse_codex_reader<R: BufRead>(
                     && payload.turn_id == state.current_turn_id
                     && payload_model.is_some()
                     && payload_model == state.current_model;
+                let repeated_turn_context =
+                    same_compaction_context && !state.turn_id_announced_by_task_started;
 
                 // The turn the following token_count rows belong to. Both
                 // `task_started` and `turn_context` start a turn, so each
@@ -582,10 +596,10 @@ fn parse_codex_reader<R: BufRead>(
                         .as_deref()
                         .or(state.session_id_from_meta.as_deref())
                         .unwrap_or(session_id);
-                    let owns_snapshot = payload.thread_id.as_deref().map_or(
-                        !state.forked_child_waiting_for_turn_context,
-                        |id| id == owner,
-                    );
+                    let thread_matches = payload.thread_id.as_deref() == Some(owner);
+                    let owns_snapshot = thread_matches
+                        || (payload.thread_id.is_none()
+                            && !state.forked_child_waiting_for_turn_context);
                     if owns_snapshot {
                         // A snapshot replaces the preference, including unset/unsupported
                         // tiers. Never carry Fast through a switch back to auto/defaults.
@@ -600,6 +614,9 @@ fn parse_codex_reader<R: BufRead>(
                                     speed,
                                 })
                             });
+                        if pending_turn_settings && thread_matches {
+                            state.turn_speed = state.selected_speed_for_current_model();
+                        }
                     }
                     handled = true;
                 }
@@ -799,10 +816,11 @@ fn parse_codex_reader<R: BufRead>(
                 // Extract model from turn_context
                 if entry.entry_type == "turn_context" {
                     state.current_model = payload_model.clone();
-                    state.turn_speed = state
-                        .selected_speed
-                        .clone()
-                        .filter(|selection| state.current_model.as_ref() == Some(&selection.model));
+                    if !repeated_turn_context {
+                        state.turn_speed = state.selected_speed_for_current_model();
+                        state.pending_turn_settings =
+                            state.current_model.is_some() && state.turn_speed.is_none();
+                    }
                     let turn_start_ms = parse_codex_entry_timestamp(entry.timestamp.as_deref());
                     state.current_turn_start_ms = turn_start_ms;
                     state.last_accepted_token_timestamp_ms = turn_start_ms;
@@ -3873,6 +3891,38 @@ mod tests {
             "an exec one-shot with a human prompt counts as one turn"
         );
         assert_eq!(messages[0].agent.as_deref(), Some(CODEX_HEADLESS_AGENT));
+    }
+
+    #[test]
+    fn codex_startup_checkpoint_survives_incremental_parse() {
+        let content = concat!(
+            r#"{"type":"session_meta","payload":{"id":"own-thread"}}"#,
+            "\n",
+            r#"{"type":"turn_context","payload":{"model":"gpt-5.5"}}"#,
+            "\n"
+        );
+        let file = create_test_file(content);
+        let initial = parse_codex_file_incremental(file.path(), 0, CodexParseState::default());
+        assert!(initial.messages.is_empty());
+
+        let appended = concat!(
+            r#"{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":"own-thread","thread_settings":{"model":"gpt-5.5","service_tier":"priority"}}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":11,"output_tokens":5}}}}"#,
+            "\n"
+        );
+        let mut reopened = file.reopen().unwrap();
+        reopened.seek(SeekFrom::End(0)).unwrap();
+        reopened.write_all(appended.as_bytes()).unwrap();
+        let state = bincode::deserialize(&bincode::serialize(&initial.state).unwrap()).unwrap();
+
+        let incremental = parse_codex_file_incremental(file.path(), initial.consumed_offset, state);
+
+        assert_eq!(incremental.messages.len(), 1);
+        assert_eq!(
+            incremental.messages[0].inference_speed,
+            InferenceSpeed::codex(Some("priority"))
+        );
     }
 
     #[test]

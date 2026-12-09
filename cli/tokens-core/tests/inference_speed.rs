@@ -119,6 +119,43 @@ fn claude_headless_stream_resets_speed_between_responses() {
 }
 
 #[test]
+fn codex_startup_checkpoint_attributes_the_first_turn() {
+    let file = transcript(&[
+        json!({"type":"session_meta","payload":{"id":"own-thread"}}),
+        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"first-turn"}}),
+        json!({
+            "timestamp":"2026-12-08T15:00:00.010Z",
+            "type":"turn_context","payload":{"turn_id":"first-turn","model":"gpt-5.5"}
+        }),
+        json!({
+            "timestamp":"2026-12-08T15:00:00.011Z",
+            "type":"event_msg","payload":{
+                "type":"thread_settings_applied","thread_id":"own-thread",
+                "thread_settings":{"model":"gpt-5.5","service_tier":"default"}
+            }
+        }),
+        json!({
+            "timestamp":"2026-12-08T15:00:01Z",
+            "type":"event_msg","payload":{"type":"token_count","info":{
+                "last_token_usage":{"input_tokens":11,"output_tokens":5}
+            }}
+        }),
+        json!({
+            "timestamp":"2026-12-08T15:00:02Z",
+            "type":"event_msg","payload":{"type":"token_count","info":{
+                "last_token_usage":{"input_tokens":17,"output_tokens":5}
+            }}
+        }),
+    ]);
+
+    let messages = parse_codex_file(file.path());
+    assert_eq!(
+        speeds(&messages),
+        vec![Some((Speed::Standard, SpeedSource::Selected)); 2]
+    );
+}
+
+#[test]
 fn codex_selection_is_scoped_to_the_turn_model_and_snapshot_owner() {
     let settings = |owner: &str, tier: Value| {
         json!({
@@ -136,14 +173,20 @@ fn codex_selection_is_scoped_to_the_turn_model_and_snapshot_owner() {
             }}
         })
     };
+    let fast_context = json!({
+        "type":"turn_context","payload":{"turn_id":"fast-turn","model":"gpt-6-astra"}
+    });
     let file = transcript(&[
         json!({"type":"session_meta","payload":{"id":"own-thread"}}),
         context("gpt-6-astra"),
         usage(11),
         settings("own-thread", json!("priority")),
-        context("gpt-6-astra"),
+        fast_context.clone(),
+        settings("own-thread", json!("default")),
         usage(17),
         settings("own-thread", json!("ultrafast")),
+        json!({"type":"compacted","payload":{}}),
+        fast_context,
         usage(23), // running turn still Fast
         context("gpt-6-astra"),
         usage(29),
