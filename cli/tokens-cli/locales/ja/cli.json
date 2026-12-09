@@ -170,7 +170,7 @@
   "cli.import.dryRun": "\n  ドライラン - 正規化 JSON は出力しません。\n",
   "cli.import.dry_run.help": "解析と要約のみ行い、正規化 JSON は出力しません",
   "cli.import.file.help": "取り込むエクスポートファイルのパス",
-  "cli.import.format.help": "エクスポート形式（現在は 'clawdboard' のみ）",
+  "cli.import.format.help": "エクスポート形式（clawdboard または ccusage）",
   "cli.import.futureDated": "\n  警告：{count} 行の日付が未来です。送信エンドポイントは先すぎる日付を拒否するため、アップロードすれば拒否されます。",
   "cli.import.importedData": "  インポートしたデータ：",
   "cli.import.models": "    モデル数：{count}",

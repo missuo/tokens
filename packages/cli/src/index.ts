@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { spawnSync, execSync } from "node:child_process";
 import { existsSync, readdirSync, realpathSync } from "node:fs";
-import { resolve, join, basename } from "node:path";
+import { resolve, join, basename, toNamespacedPath } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const binaryName = process.platform === "win32" ? "tokens.exe" : "tokens";
+const WINDOWS_MAX_PATH = 260;
 
 const currentDir = fileURLToPath(new URL(".", import.meta.url));
 const dirName = basename(currentDir);
@@ -232,5 +233,9 @@ if (!binary) {
   process.exit(1);
 }
 
-const result = spawnSync(binary, process.argv.slice(2), { stdio: "inherit" });
+const executable =
+  process.platform === "win32" && binary.length >= WINDOWS_MAX_PATH
+    ? toNamespacedPath(binary)
+    : binary;
+const result = spawnSync(executable, process.argv.slice(2), { stdio: "inherit" });
 process.exit(result.status ?? 1);

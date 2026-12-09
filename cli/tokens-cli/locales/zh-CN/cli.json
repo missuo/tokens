@@ -170,7 +170,7 @@
   "cli.import.dryRun": "\n  试运行 - 不输出规范化 JSON。\n",
   "cli.import.dry_run.help": "仅解析并汇总；不输出规范化 JSON",
   "cli.import.file.help": "要导入的导出文件路径",
-  "cli.import.format.help": "导出格式（目前仅支持 'clawdboard'）",
+  "cli.import.format.help": "导出格式（clawdboard 或 ccusage）",
   "cli.import.futureDated": "\n  警告：{count} 行的日期在未来。提交端点会拒绝过于靠后的日期，因此一旦上传这些行会被拒绝。",
   "cli.import.importedData": "  已导入数据：",
   "cli.import.models": "    模型数：{count}",
