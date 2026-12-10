@@ -3,6 +3,7 @@
 mod aggregator;
 pub mod bucket_tz;
 mod cc_mirror;
+mod cindy;
 pub mod clients;
 pub mod fs_atomic;
 pub mod http;
@@ -12989,6 +12990,109 @@ USAGE
             assert_eq!(messages.len(), 1);
             assert_eq!(messages[0].client, "claude");
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_all_messages_counts_turn_copied_across_cindy_accounts_once() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let turn = r#"{"type":"assistant","timestamp":"2026-12-09T10:00:00.000Z","requestId":"req_cindy","message":{"id":"msg_cindy","model":"claude-opus-5-5","usage":{"input_tokens":100,"output_tokens":50}}}
+"#;
+        for account in [
+            ".claude-cindy-a11525958c26-4e369939-768c-4b82-b11d-da99f2565224",
+            ".claude-cindy-a11525958c26-b52ca784-8d15-4f51-92e8-17e7eb9fe536",
+        ] {
+            let project_dir = source_home.path().join(account).join("projects/C--work");
+            std::fs::create_dir_all(&project_dir).unwrap();
+            std::fs::write(project_dir.join("session.jsonl"), turn).unwrap();
+        }
+
+        let messages = parse_all_messages_with_pricing(
+            source_home.path().to_str().unwrap(),
+            &["claude".to_string()],
+            None,
+        );
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].client, "claude");
+        assert_eq!(messages[0].tokens.output, 50);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_all_messages_counts_codex_rollout_imported_into_cindy_once() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let rollout = |provider: &str| {
+            let meta = format!(
+                r#"{{"timestamp":"2026-12-01T08:00:00Z","type":"session_meta","payload":{{"id":"01a24335-1f97-7f11-8275-c5504d66cebc","source":"interactive","model_provider":"{provider}","cwd":"/repo"}}}}"#
+            );
+            [
+                meta.as_str(),
+                r#"{"timestamp":"2026-12-01T08:00:01Z","type":"turn_context","payload":{"model":"gpt-5.5"}}"#,
+                r#"{"timestamp":"2026-12-01T08:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":30,"output_tokens":3,"total_tokens":33},"last_token_usage":{"input_tokens":30,"output_tokens":3,"total_tokens":33}}}}"#,
+                "",
+            ]
+            .join("
+")
+        };
+        let name = "rollout-2026-12-01T08-00-00-01a24335-1f97-7f11-8275-c5504d66cebc.jsonl";
+        let app_data = crate::clients::PathRoot::AppData
+            .resolve_with_env_strategy(source_home.path().to_str().unwrap(), false);
+        for (codex_home, provider) in [
+            (source_home.path().join(".codex"), "openai"),
+            (
+                std::path::PathBuf::from(app_data).join("CindyGlobal/codex-home"),
+                "cindy_gateway",
+            ),
+        ] {
+            let sessions = codex_home.join("sessions/2026/12/01");
+            std::fs::create_dir_all(&sessions).unwrap();
+            std::fs::write(sessions.join(name), rollout(provider)).unwrap();
+        }
+
+        let messages = parse_all_messages_with_pricing(
+            source_home.path().to_str().unwrap(),
+            &["codex".to_string()],
+            None,
+        );
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].tokens.input, 30);
+        // Built-in extra roots are queued before the Codex home, so the Cindy copy wins.
+        assert_eq!(messages[0].provider_id, "cindy_gateway");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_all_messages_keeps_codex_last_usage_rows_from_different_providers() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let sessions = source_home.path().join(".codex/sessions/2026/12/01");
+        std::fs::create_dir_all(&sessions).unwrap();
+        for (thread, provider) in [("thread-openai", "openai"), ("thread-azure", "azure")] {
+            let meta = format!(
+                r#"{{"timestamp":"2026-12-01T08:00:00Z","type":"session_meta","payload":{{"id":"{thread}","source":"interactive","model_provider":"{provider}","cwd":"/repo"}}}}"#
+            );
+            let content = [
+                meta.as_str(),
+                r#"{"timestamp":"2026-12-01T08:00:01Z","type":"turn_context","payload":{"model":"gpt-5.5"}}"#,
+                r#"{"timestamp":"2026-12-01T08:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":30,"output_tokens":3,"total_tokens":33}}}}"#,
+                "",
+            ]
+            .join("
+");
+            std::fs::write(sessions.join(format!("{thread}.jsonl")), content).unwrap();
+        }
+
+        let messages = parse_all_messages_with_pricing(
+            source_home.path().to_str().unwrap(),
+            &["codex".to_string()],
+            None,
+        );
+        assert_eq!(messages.len(), 2);
     }
 
     #[test]

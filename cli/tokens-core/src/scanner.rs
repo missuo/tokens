@@ -950,6 +950,11 @@ pub fn built_in_extra_scan_paths_for(
     use_env_roots: bool,
 ) -> Vec<(ClientId, PathBuf)> {
     let mut paths = crate::paseo::discover_scan_paths(Path::new(home_dir), enabled, use_env_roots);
+    paths.extend(crate::cindy::discover_scan_paths(
+        home_dir,
+        enabled,
+        use_env_roots,
+    ));
 
     if enabled.contains(&ClientId::Amp) {
         paths.push((ClientId::Amp, amp_sync_cache_root(home_dir, use_env_roots)));
