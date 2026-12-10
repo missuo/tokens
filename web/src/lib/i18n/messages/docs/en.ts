@@ -173,6 +173,8 @@ const messages = {
       "All {count} of these are detected automatically — if it is installed and has written sessions, it is counted.",
     paseo:
       "Paseo usage is counted under the underlying supported provider, such as Claude Code or Codex CLI. Tokens also discovers absolute Claude and Codex data-directory overrides in Paseo's provider configuration. Run Tokens on the Paseo daemon host to submit those sessions.",
+    cindy:
+      "Cindy usage is counted under the underlying supported provider, such as Claude Code, Codex CLI, or Pi. Tokens automatically discovers Cindy's Claude, Codex, and pi data directories, excluding remote SSH hosts and third-party plugin engines. Run Tokens on the computer where Cindy runs to submit those sessions.",
   },
 
   architecture: {

@@ -63,6 +63,7 @@ const CLIENT_GRID: ReadonlyArray<{ id: string; name: string; logo: string }> = [
   })),
   { id: "orca", name: "Orca", logo: "/clients/client-orca.png" },
   { id: "paseo", name: "Paseo", logo: "/clients/client-paseo.svg" },
+  { id: "cindy", name: "Cindy", logo: "/clients/client-cindy.png" },
 ].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
 
 // The notes are catalogue keys rather than text: the lists sit at module scope,
@@ -638,6 +639,10 @@ export default async function DocsPage() {
 
             <p className="text-sm leading-relaxed text-muted-foreground">
               {t("docs.clients.paseo")}
+            </p>
+
+            <p className="text-sm leading-relaxed text-muted-foreground">
+              {t("docs.clients.cindy")}
             </p>
 
             {/* A plain responsive grid rather than a table: these are names,

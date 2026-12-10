@@ -122,7 +122,7 @@ We are not asking anyone to run their own copy. This repo exists to be read.
 
 ## Supported clients
 
-All 45 are detected automatically — if it is installed and has
+All 47 are detected automatically — if it is installed and has
 written sessions, it is counted.
 
 |  |  |  |  |
@@ -130,7 +130,7 @@ written sessions, it is counted.
 | <img src=".github/assets/client-amp.png" width="16" height="16" alt="" /> Amp | <img src=".github/assets/client-antigravity.png" width="16" height="16" alt="" /> Antigravity | <img src=".github/assets/client-antigravity.png" width="16" height="16" alt="" /> Antigravity CLI | <img src=".github/assets/client-claude.jpg" width="16" height="16" alt="" /> Claude Code |
 | <img src=".github/assets/client-cline.png" width="16" height="16" alt="" /> Cline | <img src=".github/assets/client-codebuddy.png" width="16" height="16" alt="" /> CodeBuddy | <img src=".github/assets/client-codebuff.png" width="16" height="16" alt="" /> Codebuff | <img src=".github/assets/client-openai.jpg" width="16" height="16" alt="" /> Codex CLI |
 | <img src=".github/assets/client-commandcode.png" width="16" height="16" alt="" /> Command Code | <img src=".github/assets/client-copilot.jpg" width="16" height="16" alt="" /> Copilot | <img src=".github/assets/client-crush.png" width="16" height="16" alt="" /> Crush | <img src=".github/assets/client-cursor.jpg" width="16" height="16" alt="" /> Cursor |
-| <img src=".github/assets/client-devin.jpg" width="16" height="16" alt="" /> Devin CLI | <img src=".github/assets/client-devin.jpg" width="16" height="16" alt="" /> Devin Desktop | <img src=".github/assets/client-droid.png" width="16" height="16" alt="" /> Droid | <img src=".github/assets/client-fx.png" width="16" height="16" alt="" /> Fx | <img src=".github/assets/client-generic.svg" width="16" height="16" alt="" /> Gajae Code |
+| <img src=".github/assets/client-devin.jpg" width="16" height="16" alt="" /> Devin CLI | <img src=".github/assets/client-devin.jpg" width="16" height="16" alt="" /> Devin Desktop | <img src=".github/assets/client-droid.png" width="16" height="16" alt="" /> Droid | <img src=".github/assets/client-fx.png" width="16" height="16" alt="" /> Fx |
 | <img src=".github/assets/client-gemini.png" width="16" height="16" alt="" /> Gemini CLI | <img src=".github/assets/client-goose.png" width="16" height="16" alt="" /> Goose | <img src=".github/assets/client-grok.png" width="16" height="16" alt="" /> Grok Build | <img src=".github/assets/client-hermes.png" width="16" height="16" alt="" /> Hermes Agent |
 | <img src=".github/assets/client-jcode.png" width="16" height="16" alt="" /> Jcode | <img src=".github/assets/client-junie.png" width="16" height="16" alt="" /> Junie | <img src=".github/assets/client-kilocode.png" width="16" height="16" alt="" /> Kilo | <img src=".github/assets/client-generic.svg" width="16" height="16" alt="" /> Kilo CLI |
 | <img src=".github/assets/client-kimi.png" width="16" height="16" alt="" /> Kimi | <img src=".github/assets/client-kiro.jpg" width="16" height="16" alt="" /> Kiro | <img src=".github/assets/client-micode.jpg" width="16" height="16" alt="" /> MiMo Code | <img src=".github/assets/client-mux.png" width="16" height="16" alt="" /> Mux |
@@ -138,7 +138,7 @@ written sessions, it is counted.
 | <img src=".github/assets/client-pi.png" width="16" height="16" alt="" /> Pi | <img src=".github/assets/client-qwen.png" width="16" height="16" alt="" /> Qwen | <img src=".github/assets/client-generic.svg" width="16" height="16" alt="" /> Reasonix | <img src=".github/assets/client-roocode.png" width="16" height="16" alt="" /> Roo Code |
 | <img src=".github/assets/client-paseo.svg" width="16" height="16" alt="" /> Paseo | <img src=".github/assets/client-generic.svg" width="16" height="16" alt="" /> Qoder | <img src=".github/assets/client-trae.png" width="16" height="16" alt="" /> Trae | <img src=".github/assets/client-kwwk.png" width="16" height="16" alt="" /> kwwk |
 | <img src=".github/assets/client-warp.png" width="16" height="16" alt="" /> Warp | <img src=".github/assets/client-workbuddy.png" width="16" height="16" alt="" /> WorkBuddy | <img src=".github/assets/client-zcode.png" width="16" height="16" alt="" /> ZCode | <img src=".github/assets/client-zed.webp" width="16" height="16" alt="" /> Zed Agent |
-| <img src=".github/assets/client-trae.png" width="16" height="16" alt="" /> TRAE CLI |   |   |   |
+| <img src=".github/assets/client-trae.png" width="16" height="16" alt="" /> TRAE CLI | <img src=".github/assets/client-cindy.png" width="16" height="16" alt="" /> Cindy | <img src=".github/assets/client-generic.svg" width="16" height="16" alt="" /> Gajae Code |   |
 
 <details>
 <summary>Where each one stores its data</summary>
@@ -204,6 +204,14 @@ Run Tokens on the daemon host, where the session files live. Relative provider
 paths and paths set only in the daemon's launch environment cannot be discovered
 from this config; use absolute provider paths or Tokens' existing
 `scanner.extraScanPaths` setting for those installations.
+
+### Cindy
+
+[Cindy](https://github.com/makecindy/cindy) runs native Claude Code, Codex, and pi agents, so usage is reported under Claude Code, Codex CLI, and Pi rather than a separate client. Default accounts write to `~/.claude` and `~/.codex`, which Tokens already reads.
+
+Tokens also discovers extra Claude accounts in `~/.claude-cindy-<account-id>/`, Codex sessions in `~/.codex-cindy-<account-id>/` and `codex-home` (plus legacy `codex-accounts`), and pi sessions in `pi-agent-home/sessions`. Those app-data paths live under `Cindy` or `CindyGlobal` in `%APPDATA%` (Windows), `~/Library/Application Support` (macOS), or `~/.config` (Linux).
+
+Run Tokens on the computer where Cindy runs. Agents on remote SSH hosts and third-party plugin engines are not covered.
 
 ### Qoder
 
