@@ -148,6 +148,8 @@ const messages = {
       "これらの {count} 件はすべて自動で検出されます。インストールされていてセッションが書き込まれていれば、集計対象になります。",
     paseo:
       "Paseo の利用量は、Claude Code や Codex CLI など、その基盤となる対応プロバイダーに計上されます。Tokens は Paseo のプロバイダー設定にある Claude と Codex のデータディレクトリの絶対パス上書きも検出します。それらのセッションを送信するには、Paseo デーモンのホストで Tokens を実行してください。",
+    cindy:
+      "Cindy の利用量は、Claude Code、Codex CLI、Pi などの対応プロバイダーに計上されます。Cindy のデータディレクトリを自動検出します（リモート SSH・サードパーティプラグインは対象外）。Cindy が動く端末で Tokens を実行してください。",
   },
 
   architecture: {

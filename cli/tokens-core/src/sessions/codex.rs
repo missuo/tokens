@@ -1355,14 +1355,8 @@ fn codex_token_count_dedup_key(
         // cumulative total is the stable upstream identity; timestamp is only
         // a fallback when older rows do not carry totals.
         return format!(
-            "codex:token_count-total:{}:{}:{}:{}:{}:{}:{}",
-            upstream_session_id,
-            message.provider_id,
-            model,
-            total.input,
-            total.output,
-            total.cached,
-            total.reasoning
+            "codex:token_count-total:{}:{}:{}:{}:{}:{}",
+            upstream_session_id, model, total.input, total.output, total.cached, total.reasoning
         );
     }
 

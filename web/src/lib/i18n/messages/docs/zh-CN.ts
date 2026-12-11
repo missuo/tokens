@@ -147,6 +147,8 @@ const messages = {
       "这 {count} 个全部都会被自动识别——只要装了，并且写过会话，就会被计入。",
     paseo:
       "Paseo 的用量会归到它所依托的受支持提供商名下，例如 Claude Code 或 Codex CLI。Tokens 还会在 Paseo 的提供商配置中发现绝对路径的 Claude 与 Codex 数据目录覆盖项。要在 Paseo daemon 所在主机上运行 Tokens，才能提交那些会话。",
+    cindy:
+      "Cindy 的用量会归到受支持提供商名下，例如 Claude Code、Codex CLI 或 Pi。Tokens 会自动发现其数据目录（不含远程 SSH 及第三方插件）。请在 Cindy 所在电脑上运行以提交会话。",
   },
 
   architecture: {

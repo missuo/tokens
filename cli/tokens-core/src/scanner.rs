@@ -950,6 +950,11 @@ pub fn built_in_extra_scan_paths_for(
     use_env_roots: bool,
 ) -> Vec<(ClientId, PathBuf)> {
     let mut paths = crate::paseo::discover_scan_paths(Path::new(home_dir), enabled, use_env_roots);
+    paths.extend(crate::cindy::discover_scan_paths(
+        home_dir,
+        enabled,
+        use_env_roots,
+    ));
 
     if enabled.contains(&ClientId::Amp) {
         paths.push((ClientId::Amp, amp_sync_cache_root(home_dir, use_env_roots)));
@@ -2403,7 +2408,13 @@ fn scan_all_clients_with_env_strategy_inner(
         }
     }
 
+    // Built-in Codex roots queue after the Codex home so a native rollout imported elsewhere keeps its provider.
+    let mut built_in_codex_roots: Vec<PathBuf> = Vec::new();
     for (client_id, path) in built_in_extra_scan_paths_for(home_dir, &enabled, use_env_roots) {
+        if client_id == ClientId::Codex {
+            built_in_codex_roots.push(path);
+            continue;
+        }
         push_unique_scan_task(&mut tasks, &mut seen_scan_roots, client_id, path);
     }
 
@@ -2735,6 +2746,10 @@ fn scan_all_clients_with_env_strategy_inner(
                 root.join("codex"),
             );
         }
+    }
+
+    for path in built_in_codex_roots {
+        push_unique_scan_task(&mut tasks, &mut seen_scan_roots, ClientId::Codex, path);
     }
 
     if enabled.contains(&ClientId::Mcode) {
