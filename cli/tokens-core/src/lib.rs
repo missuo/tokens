@@ -13035,8 +13035,7 @@ USAGE
                 r#"{"timestamp":"2026-12-01T08:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":30,"output_tokens":3,"total_tokens":33},"last_token_usage":{"input_tokens":30,"output_tokens":3,"total_tokens":33}}}}"#,
                 "",
             ]
-            .join("
-")
+            .join("\n")
         };
         let name = "rollout-2026-12-01T08-00-00-01a24335-1f97-7f11-8275-c5504d66cebc.jsonl";
         let app_data = crate::clients::PathRoot::AppData
@@ -13060,8 +13059,8 @@ USAGE
         );
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].tokens.input, 30);
-        // Built-in extra roots are queued before the Codex home, so the Cindy copy wins.
-        assert_eq!(messages[0].provider_id, "cindy_gateway");
+        // The Codex home is queued before built-in extra roots, so the native copy wins.
+        assert_eq!(messages[0].provider_id, "openai");
     }
 
     #[test]
@@ -13082,8 +13081,7 @@ USAGE
                 r#"{"timestamp":"2026-12-01T08:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":30,"output_tokens":3,"total_tokens":33}}}}"#,
                 "",
             ]
-            .join("
-");
+            .join("\n");
             std::fs::write(sessions.join(format!("{thread}.jsonl")), content).unwrap();
         }
 

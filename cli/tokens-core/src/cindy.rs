@@ -80,8 +80,8 @@ fn child_dirs(parent: &Path, accept: impl Fn(&str) -> bool) -> Vec<PathBuf> {
     };
     let mut dirs: Vec<PathBuf> = entries
         .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.path().is_dir())
         .filter(|entry| accept(&entry.file_name().to_string_lossy()))
+        .filter(|entry| entry.path().is_dir())
         .map(|entry| entry.path())
         .collect();
     dirs.sort_unstable();
