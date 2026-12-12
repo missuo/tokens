@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+step() {
+  local name="$1"
+  shift
+  local start end
+  start="$(date +%s)"
+  echo "==> ${name}"
+  "$@"
+  end="$(date +%s)"
+  echo "    done in $((end - start))s"
+}
+
+ensure_system_packages() {
+  local missing=()
+  command -v gcc >/dev/null 2>&1 || missing+=(build-essential)
+  command -v make >/dev/null 2>&1 || missing+=(build-essential)
+  command -v perl >/dev/null 2>&1 || missing+=(perl)
+  command -v pkg-config >/dev/null 2>&1 || missing+=(pkg-config)
+  dpkg -s libssl-dev >/dev/null 2>&1 || missing+=(libssl-dev)
+
+  if [ "${#missing[@]}" -eq 0 ]; then
+    echo "    system build prerequisites already present"
+    return 0
+  fi
+
+  local unique_missing=()
+  mapfile -t unique_missing < <(printf '%s\n' "${missing[@]}" | sort -u)
+  sudo apt-get update -qq
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${unique_missing[@]}"
+}
+
+ensure_rust_toolchain() {
+  export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+  export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+  export PATH="$CARGO_HOME/bin:$PATH"
+
+  if [ ! -x "$CARGO_HOME/bin/rustup" ]; then
+    curl --proto '=https' --tlsv1.2 -fsSL --compressed https://sh.rustup.rs \
+      | sh -s -- -y --profile minimal --default-toolchain none
+  fi
+
+  # Ensure ~/.cargo/bin is added to PATH in shell startup files so Amp records
+  # it when publishing the project snapshot.
+  local path_line='export PATH="$HOME/.cargo/bin:$PATH"'
+  for profile in "$HOME/.profile" "$HOME/.bash_profile" "$HOME/.bashrc"; do
+    if [ ! -f "$profile" ] || { ! grep -Fq '.cargo/bin' "$profile" && ! grep -Fq '.cargo/env' "$profile"; }; then
+      printf '\n%s\n' "$path_line" >> "$profile"
+    fi
+  done
+
+  # Triggers rustup to install the exact channel and components pinned in
+  # rust-toolchain.toml if not already present; near-instant on a warm orb.
+  rustc --version
+  cargo --version
+  cargo clippy --version
+  rustfmt --version
+}
+
+warm_rust_workspace() {
+  export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+  export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+  export PATH="$CARGO_HOME/bin:$PATH"
+
+  cargo fetch --manifest-path cli/Cargo.toml --locked
+  cargo check --manifest-path cli/Cargo.toml --workspace --all-targets --locked
+}
+
+install_js_deps() {
+  local attempt
+  for attempt in 1 2 3; do
+    if bun install --frozen-lockfile; then
+      return 0
+    fi
+    echo "    bun install attempt ${attempt} failed; retrying in $((attempt * 5))s" >&2
+    sleep $((attempt * 5))
+  done
+  return 1
+}
+
+generate_cloudflare_types() {
+  if [ -f web/cloudflare-env.d.ts ] && [ web/cloudflare-env.d.ts -nt web/wrangler.jsonc ]; then
+    echo "    web/cloudflare-env.d.ts is up to date"
+    return 0
+  fi
+  (
+    cd web
+    bunx wrangler types --include-runtime=false --env-interface=CloudflareEnv cloudflare-env.d.ts
+  )
+}
+
+step "Check system build prerequisites" ensure_system_packages
+step "Ensure pinned Rust toolchain (rust-toolchain.toml)" ensure_rust_toolchain
+step "Warm Rust dependencies and check workspace" warm_rust_workspace
+step "Install Bun workspace dependencies" install_js_deps
+step "Generate Cloudflare Workers env types" generate_cloudflare_types

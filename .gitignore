@@ -36,3 +36,4 @@ self-host/
 .env*.local
 __pycache__/
 tokens-export-*.json
+.amp/portals/*
