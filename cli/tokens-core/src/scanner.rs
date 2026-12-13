@@ -699,6 +699,14 @@ pub fn scan_directory(root: &str, pattern: &str) -> Vec<PathBuf> {
                             })
                             .unwrap_or(false)
                 }
+                // Mizar: `<sessions_dir>/<encoded-cwd>/<YYYYMMDDTHHMMSSZ>_<id>.jsonl`.
+                // Skip anything under the sibling `blobs/` image-storage directory.
+                "mizar-session-jsonl" => {
+                    file_name.ends_with(".jsonl")
+                        && !path
+                            .components()
+                            .any(|component| component.as_os_str() == "blobs")
+                }
                 "wire.jsonl" => file_name == "wire.jsonl",
                 // fx (vercel-labs/fx): one `usage-v2.json` per session
                 // directory under `~/.fx/sessions/<id>/`. WalkDir recursion
@@ -2371,6 +2379,7 @@ fn scan_all_clients_with_env_strategy_inner(
                 | ClientId::Grok
                 | ClientId::PrimeAgent
                 | ClientId::Artex
+                | ClientId::Mizar
         ) {
             continue;
         }
@@ -2378,6 +2387,41 @@ fn scan_all_clients_with_env_strategy_inner(
         let def = client_id.data();
         let path = def.resolve_path_with_env_strategy(home_dir, use_env_roots);
         push_unique_scan_task(&mut tasks, &mut seen_scan_roots, *client_id, path);
+    }
+
+    if enabled.contains(&ClientId::Mizar) {
+        // Mizar honors `MIZAR_SESSIONS_DIR` ahead of `${MIZAR_HOME:-~/.mizar}/sessions`,
+        // treating `none`/`off`/`memory`/empty as persistence disabled.
+        let mizar_root = if use_env_roots {
+            match std::env::var("MIZAR_SESSIONS_DIR") {
+                Ok(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty()
+                        || trimmed.eq_ignore_ascii_case("none")
+                        || trimmed.eq_ignore_ascii_case("off")
+                        || trimmed.eq_ignore_ascii_case("memory")
+                    {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                }
+                Err(_) => Some(
+                    ClientId::Mizar
+                        .data()
+                        .resolve_path_with_env_strategy(home_dir, true),
+                ),
+            }
+        } else {
+            Some(
+                ClientId::Mizar
+                    .data()
+                    .resolve_path_with_env_strategy(home_dir, false),
+            )
+        };
+        if let Some(root) = mizar_root {
+            push_unique_scan_task(&mut tasks, &mut seen_scan_roots, ClientId::Mizar, root);
+        }
     }
 
     if enabled.contains(&ClientId::Grok) {
@@ -4040,6 +4084,36 @@ mod tests {
                 "session.jsonl",
                 "session.v3.jsonl.zstd",
                 "session.v3.jsonl",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_scan_directory_mizar_session_jsonl() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path();
+
+        let bucket = path.join("-tmp-demo");
+        fs::create_dir_all(&bucket).unwrap();
+        File::create(bucket.join("20261213T080000Z_sess-a.jsonl")).unwrap();
+        File::create(bucket.join("20261213T080100Z_sess-b.jsonl")).unwrap();
+        File::create(bucket.join(".mizar-write-probe-1.tmp")).unwrap();
+
+        // Sibling `blobs/` stores externalized images and must never be scanned.
+        let blobs = path.join("blobs");
+        fs::create_dir_all(&blobs).unwrap();
+        File::create(blobs.join("ignored.jsonl")).unwrap();
+
+        let files = scan_directory(path.to_str().unwrap(), "mizar-session-jsonl");
+        let names: Vec<&str> = files
+            .iter()
+            .filter_map(|file| file.file_name().and_then(|name| name.to_str()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "20261213T080000Z_sess-a.jsonl",
+                "20261213T080100Z_sess-b.jsonl",
             ]
         );
     }

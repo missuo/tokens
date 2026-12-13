@@ -2818,6 +2818,19 @@ fn parse_all_messages_streaming<S: MessageSink>(
         sessions::dsh::parse_dsh_file,
     );
 
+    // Mizar append-only JSONL transcripts. Each `assistant` entry carries
+    // authoritative per-call usage with no embedded monetary cost, and forks
+    // copy the parent prefix verbatim up to `forkSeq` (inclusive), so one
+    // cross-file dedup pass backs up the `forkSeq` boundary.
+    parse_cached_lane_deduped(
+        &scan_result,
+        &mut source_cache,
+        pricing,
+        &mut all_messages,
+        ClientId::Mizar,
+        sessions::mizar::parse_mizar_file,
+    );
+
     // LM Studio local-server logs can retain or repeat the same final response
     // across files. Response IDs provide a stable cross-file dedup key, while
     // the parser marks local inference as an authoritative zero-dollar cost so

@@ -1567,6 +1567,7 @@ fn parser_version(client: ClientId) -> u32 {
         ClientId::Mcode => 1,
         ClientId::LmStudio => 1,
         ClientId::Hindsight => 1,
+        ClientId::Mizar => 1,
         // TRAE CLI rollouts go through the Codex parser before the
         // `trae_cli` relabel and `token_usage_record` fallback, so a Codex
         // parser bump moves this one too.

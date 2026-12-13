@@ -1178,6 +1178,24 @@ define_clients!(
         parse_local: true,
         // Analytics can include the whole team; public submission is opt-in.
         submit_default: false
+    },
+    // Mizar (Mieluoxxx/Mizar) persists one append-only JSONL transcript per
+    // session under `<MIZAR_SESSIONS_DIR>/<encoded-cwd>/<YYYYMMDDTHHMMSSZ>_<id>.jsonl`
+    // (defaulting to `${MIZAR_HOME:-~/.mizar}/sessions`), with externalized
+    // image blobs in a sibling `blobs/` directory. See `sessions::mizar`.
+    Mizar = 60 => {
+        id: "mizar",
+        display: "Mizar",
+        logo: Some("https://raw.githubusercontent.com/missuo/tokens/main/.github/assets/client-mizar.svg"),
+        root: PathRoot::EnvVar {
+            var: "MIZAR_HOME",
+            fallback_relative: ".mizar",
+        },
+        relative: "sessions",
+        pattern: "mizar-session-jsonl",
+        headless: false,
+        parse_local: true,
+        submit_default: true
     }
 );
 
@@ -1329,8 +1347,32 @@ mod tests {
     #[test]
     fn test_client_id_count() {
         // 53 upstream clients plus this fork's Craft Agent, Qoder, kwwk,
-        // TRAE CLI, ARTEX, Factory Cloud, and Devin Cloud.
-        assert_eq!(ClientId::COUNT, 60);
+        // TRAE CLI, ARTEX, Factory Cloud, Devin Cloud, and Mizar.
+        assert_eq!(ClientId::COUNT, 61);
+    }
+
+    #[test]
+    #[serial]
+    fn test_mizar_client_registered_and_honors_mizar_home() {
+        let mut env = EnvGuard::capture(&["MIZAR_HOME"]);
+        env.remove("MIZAR_HOME");
+
+        let client = ClientId::from_str("mizar").expect("mizar client should be registered");
+        assert_eq!(client.display_name(), "Mizar");
+        assert_eq!(client.data().pattern, "mizar-session-jsonl");
+        assert!(client.data().parse_local);
+        assert!(client.data().submit_default);
+        assert!(!client.data().headless);
+        assert_eq!(
+            client.data().resolve_path("/tmp/home"),
+            native_join(std::path::Path::new("/tmp/home"), ".mizar/sessions")
+        );
+
+        env.set("MIZAR_HOME", "/custom/mizar");
+        assert_eq!(
+            client.data().resolve_path("/tmp/home"),
+            native_join(std::path::Path::new("/custom/mizar"), "sessions")
+        );
     }
 
     #[test]

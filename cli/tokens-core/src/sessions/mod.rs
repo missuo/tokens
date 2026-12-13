@@ -45,6 +45,7 @@ pub mod kwwk;
 pub mod lmstudio;
 pub mod mcode;
 pub mod micode;
+pub mod mizar;
 pub mod mux;
 pub mod omp;
 pub mod openclaw;
