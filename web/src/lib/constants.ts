@@ -94,6 +94,7 @@ export const SOURCE_DISPLAY_NAMES: Record<ClientType, string> = {
   qoder: "Qoder",
   artex: "ARTEX",
   kwwk: "kwwk",
+  mizar: "Mizar",
 };
 
 // Client logos, served from this deployment rather than hotlinked.
@@ -176,6 +177,7 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   qoder: `${GITHUB_CDN_BASE}/client-generic.svg`,
   artex: `${GITHUB_CDN_BASE}/client-generic.svg`,
   kwwk: `${GITHUB_CDN_BASE}/client-kwwk.png`,
+  mizar: `${GITHUB_CDN_BASE}/client-mizar.svg`,
 };
 
 export const SOURCE_COLORS: Record<ClientType, string> = {
@@ -241,12 +243,13 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
   qoder: "#2ADB5C",
   artex: "#126A9B",
   kwwk: "#F5B800",
+  mizar: "#3B5CF6",
 };
 
 /**
  * Every client the CLI scans, in display order.
  *
- * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 60 entries,
+ * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 61 entries,
  * excluding the two filter-only aliases (`synthetic`, `9router`) that have no
  * scan path of their own. Kept as an explicit list rather than derived from
  * SOURCE_DISPLAY_NAMES, which also carries those aliases and legacy keys.
@@ -293,6 +296,7 @@ export const SUPPORTED_CLIENTS: readonly ClientType[] = [
   "lmstudio",
   "mcode",
   "micode",
+  "mizar",
   "mux",
   "omp",
   "openclaw",

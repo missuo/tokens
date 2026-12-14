@@ -916,6 +916,7 @@ pub enum ClientFilter {
     Artex,
     #[value(name = "devin-cloud")]
     DevinCloud,
+    Mizar,
     Synthetic,
 }
 
@@ -986,6 +987,7 @@ impl ClientFilter {
             Self::TraeCli => "trae-cli",
             Self::Artex => "artex",
             Self::DevinCloud => "devin-cloud",
+            Self::Mizar => "mizar",
             Self::Synthetic => "synthetic",
         }
     }
@@ -1059,6 +1061,7 @@ impl ClientFilter {
             Self::TraeCli => Some(ClientId::TraeCli),
             Self::Artex => Some(ClientId::Artex),
             Self::DevinCloud => Some(ClientId::DevinCloud),
+            Self::Mizar => Some(ClientId::Mizar),
             Self::Synthetic => None,
         }
     }
@@ -1128,6 +1131,7 @@ impl ClientFilter {
             ClientId::TraeCli => Self::TraeCli,
             ClientId::Artex => Self::Artex,
             ClientId::DevinCloud => Self::DevinCloud,
+            ClientId::Mizar => Self::Mizar,
         }
     }
 
