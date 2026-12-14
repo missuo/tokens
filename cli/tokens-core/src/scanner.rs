@@ -849,6 +849,33 @@ fn t3_antigravity_acp_scan_roots(home_dir: &Path, use_env_roots: bool) -> Vec<Pa
     roots
 }
 
+/// Per-session Antigravity CLI conversation roots isolated by Orca.
+///
+/// Orca runs each Antigravity CLI session in its own app-data directory,
+/// `<app data>/orca/agy-sessions/<session-hash>/`, instead of the default
+/// `~/.gemini/antigravity-cli/`. Session data there keeps the standalone CLI
+/// layout, so `conversations/*.db` is the same `gen_metadata` format the
+/// `antigravity-cli` client already parses. Only `conversations` is returned,
+/// which keeps the `brain/` artifact trees beside it out of the walk. The app
+/// data dir is `PathRoot::AppData`: `%APPDATA%` on Windows,
+/// `~/Library/Application Support` on macOS and the XDG config home on Linux,
+/// derived from the scan home when env roots are off. Missing directories and
+/// session entries without `conversations` are skipped silently.
+fn orca_antigravity_session_roots(home_dir: &str, use_env_roots: bool) -> Vec<PathBuf> {
+    let app_data =
+        PathBuf::from(PathRoot::AppData.resolve_with_env_strategy(home_dir, use_env_roots));
+    let Ok(entries) = std::fs::read_dir(join_native_path(&app_data, "orca/agy-sessions")) else {
+        return Vec::new();
+    };
+    let mut roots: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path().join("conversations"))
+        .filter(|path| path.is_dir())
+        .collect();
+    roots.sort_unstable();
+    roots
+}
+
 /// Conversation-database roots of the Antigravity desktop app.
 ///
 /// Current Antigravity and Antigravity - Insiders builds store each
@@ -1087,6 +1114,11 @@ pub fn built_in_extra_scan_paths_for(
     if enabled.contains(&ClientId::AntigravityCli) {
         paths.extend(
             t3_antigravity_acp_scan_roots(Path::new(home_dir), use_env_roots)
+                .into_iter()
+                .map(|path| (ClientId::AntigravityCli, path)),
+        );
+        paths.extend(
+            orca_antigravity_session_roots(home_dir, use_env_roots)
                 .into_iter()
                 .map(|path| (ClientId::AntigravityCli, path)),
         );
@@ -10065,5 +10097,74 @@ mod tests {
             result.get(ClientId::AntigravityCli),
             &vec![cli_db, db_a, db_b]
         );
+    }
+
+    fn orca_agy_sessions_root(home: &Path) -> PathBuf {
+        let app_data = PathRoot::AppData.resolve_with_env_strategy(home.to_str().unwrap(), false);
+        join_native_path(Path::new(&app_data), "orca/agy-sessions")
+    }
+
+    #[test]
+    fn orca_antigravity_sessions_are_discovered_sorted_and_filtered() {
+        let home = TempDir::new().unwrap();
+        let sessions = orca_agy_sessions_root(home.path());
+        // Created in reverse order so a sorted result proves ordering does not
+        // come from read_dir.
+        let session_b = sessions.join("b2c3d4").join("conversations");
+        let session_a = sessions.join("a1b2c3").join("conversations");
+        for dir in [&session_b, &session_a] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        // A session with only `brain/`, and a non-directory entry, must be
+        // skipped.
+        fs::create_dir_all(sessions.join("c3d4e5/brain")).unwrap();
+        fs::write(sessions.join("not-a-session"), b"x").unwrap();
+
+        let enabled = HashSet::from([ClientId::AntigravityCli]);
+        let roots: Vec<PathBuf> =
+            built_in_extra_scan_paths_for(home.path().to_str().unwrap(), &enabled, false)
+                .into_iter()
+                .filter(|(client_id, _)| *client_id == ClientId::AntigravityCli)
+                .map(|(_, path)| path)
+                .collect();
+        assert_eq!(
+            roots
+                .iter()
+                .map(|path| path.as_os_str())
+                .collect::<Vec<_>>(),
+            vec![session_a.as_os_str(), session_b.as_os_str()]
+        );
+
+        let claude_only = HashSet::from([ClientId::Claude]);
+        assert!(
+            built_in_extra_scan_paths_for(home.path().to_str().unwrap(), &claude_only, false)
+                .iter()
+                .all(|(client_id, _)| *client_id != ClientId::AntigravityCli),
+            "Orca roots must not be scanned when antigravity-cli is disabled"
+        );
+    }
+
+    #[test]
+    fn scan_discovers_orca_antigravity_session_databases() {
+        let home = TempDir::new().unwrap();
+        let session = orca_agy_sessions_root(home.path()).join("a1b2c3");
+        let conversations = session.join("conversations");
+        fs::create_dir_all(&conversations).unwrap();
+        let db = conversations.join("session-orca.db");
+        // A synthetic SQLite database in the shape the parser reads.
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("CREATE TABLE gen_metadata (idx integer, data blob, size integer);")
+            .unwrap();
+        // A database under `brain/` is not a conversation store.
+        let brain = session.join("brain/conv-1");
+        fs::create_dir_all(&brain).unwrap();
+        fs::write(brain.join("other.db"), b"").unwrap();
+
+        let result = scan_all_clients_with_env_strategy(
+            home.path().to_str().unwrap(),
+            &["antigravity-cli".to_string()],
+            false,
+        );
+        assert_eq!(result.get(ClientId::AntigravityCli), &vec![db]);
     }
 }
