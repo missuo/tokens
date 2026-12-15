@@ -189,6 +189,21 @@ apps, Projects included, are not counted: the apps keep no local per-message
 token counts, and tokens does not read your claude.ai account. Claude Code on
 the web is covered separately, see [Cloud agent sessions](#cloud-agent-sessions).
 
+### Codex through Magpie
+
+For `group/…` and `auto/…` routes, Tokens checks the local Magpie ledger at
+`~/.config/magpie/usage.jsonl` (or `$XDG_CONFIG_HOME/magpie/usage.jsonl`).
+No running gateway is required. A unique matching response ID and a matching
+route identify the upstream response model, falling back to the selected
+member if the response names no model. Codex remains the only token source.
+The profile shows the original route under the model. Response IDs stay local.
+
+Older logs without matching IDs keep the routing label. Tokens does not infer
+a model price from that label. Estimates use API rates, not subscription bills;
+a reported nonstandard tier without a matching rate stays unpriced. To preview
+historical corrections, run `tokens submit --client codex --dry-run` on the
+original device, then submit without `--dry-run`.
+
 ### Paseo
 
 [Paseo](https://github.com/getpaseo/paseo) runs agents through their native

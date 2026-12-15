@@ -120,6 +120,7 @@ const messages = {
     columnCost: "Cost",
     columnShare: "Share",
     tierLine: "{tokens} · {share}",
+    requestedVia: "Requested via: {routes}",
   },
 
   clients: {

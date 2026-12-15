@@ -272,8 +272,12 @@ impl DayAccumulator {
                 cost: 0.0,
                 messages: 0,
                 speed_usage: Vec::new(),
+                routes: Default::default(),
             });
 
+        if let Some(route) = &msg.route {
+            client_entry.routes.insert(route.requested.clone());
+        }
         if let Some(inference) = msg.inference_speed {
             SpeedUsage {
                 speed: inference.speed,
@@ -325,8 +329,10 @@ impl DayAccumulator {
                     cost: 0.0,
                     messages: 0,
                     speed_usage: Vec::new(),
+                    routes: Default::default(),
                 });
 
+            entry.routes.extend(client_contrib.routes);
             for speed in client_contrib.speed_usage {
                 speed.add_to(&mut entry.speed_usage);
             }
@@ -371,6 +377,9 @@ impl DayAccumulator {
                 s.tokens.cache_write = s.tokens.cache_write.max(0);
                 s.tokens.reasoning = s.tokens.reasoning.max(0);
                 s.cost = s.cost.max(0.0);
+                while s.routes.len() > 64 {
+                    s.routes.pop_last();
+                }
                 s.speed_usage
                     .sort_by_key(|bucket| (bucket.speed, bucket.source));
                 s
@@ -474,6 +483,7 @@ mod tests {
             model_attribution_conflicted: false,
             cache_write_1h: 0,
             inference_speed: None,
+            route: None,
         }
     }
 

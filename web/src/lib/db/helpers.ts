@@ -18,6 +18,7 @@ export interface ModelBreakdownData {
    * the nested model, never on the client-level totals.
    */
   speedUsage?: SpeedUsage[];
+  routes?: string[];
 }
 
 interface ClientBreakdownProvenanceData {
@@ -162,8 +163,8 @@ function withDerivedProvenance(breakdown: ClientBreakdownData): ClientBreakdownD
 }
 
 /**
- * Add `model` into `models[modelId]`, summing counters and speed metadata.
- * Never mutates `model` or any speedUsage array it references.
+ * Sum counters and speed metadata, but union requested routes per model.
+ * Never mutate the incoming model or its arrays.
  */
 export function addModelBreakdown(
   models: Record<string, ModelBreakdownData>,
@@ -184,6 +185,9 @@ export function addModelBreakdown(
   };
   if (existing?.speedUsage || model.speedUsage) {
     next.speedUsage = speedUsage ?? [];
+  }
+  if (existing?.routes || model.routes) {
+    next.routes = [...new Set([...(existing?.routes ?? []), ...(model.routes ?? [])])].sort();
   }
   models[modelId] = next;
 }
@@ -410,18 +414,19 @@ export function mergeClientBreakdownsWithRegressionGuard(
       continue;
     }
 
-    // An older CLI can still add usage without knowing this optional field.
+    // An older CLI can still add usage without knowing these optional fields.
     // Keep previously identified usage as a subset; only the added remainder
     // becomes Unknown. A new CLI's explicit [] can clear stale attribution.
     if (existingWithProvenance && incomingSchemaVersion === existingSchemaVersion) {
       nextClient.models = { ...nextClient.models };
       for (const [modelId, model] of Object.entries(nextClient.models)) {
         const previous = existingWithProvenance.models?.[modelId];
-        if (
-          model.speedUsage === undefined && previous?.speedUsage &&
-          model.tokens >= previous.tokens && model.messages >= previous.messages
-        ) {
-          nextClient.models[modelId] = { ...model, speedUsage: previous.speedUsage };
+        if (previous && model.tokens >= previous.tokens && model.messages >= previous.messages) {
+          nextClient.models[modelId] = {
+            ...model,
+            ...(model.speedUsage === undefined && previous.speedUsage && { speedUsage: previous.speedUsage }),
+            ...(model.routes === undefined && previous.routes && { routes: previous.routes }),
+          };
         }
       }
     }
@@ -438,6 +443,7 @@ export function clientContributionToBreakdownData(
     modelId: string;
     messages: number;
     speedUsage?: readonly SpeedUsage[];
+    routes?: readonly string[];
   }
 ): ModelBreakdownData {
   const { input, output, cacheRead, cacheWrite, reasoning = 0 } = client_contrib.tokens;
@@ -452,6 +458,7 @@ export function clientContributionToBreakdownData(
     reasoning,
     messages: client_contrib.messages,
     ...(client_contrib.speedUsage ? { speedUsage: speedUsage ?? [] } : {}),
+    ...(client_contrib.routes ? { routes: [...client_contrib.routes] } : {}),
   };
 }
 

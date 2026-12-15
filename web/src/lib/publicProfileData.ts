@@ -599,17 +599,18 @@ export async function getPublicProfileResponse(
 
     const modelUsageMap = new Map<
       string,
-      Pick<ModelBreakdownData, "tokens" | "cost" | "speedUsage">
+      Pick<ModelBreakdownData, "tokens" | "cost" | "speedUsage"> & { routes: Set<string> }
     >();
     for (const day of scopedContributions) {
       for (const [model, data] of Object.entries(day.models)) {
-        const existing = modelUsageMap.get(model) || { tokens: 0, cost: 0 };
+        const existing = modelUsageMap.get(model) || { tokens: 0, cost: 0, routes: new Set<string>() };
         existing.tokens += data.tokens;
         existing.cost += data.cost;
-        existing.speedUsage = mergeSpeedUsage(
-          existing.speedUsage,
-          ...Object.values(day.clients).map((client) => client.models?.[model]?.speedUsage),
-        );
+        const breakdowns = Object.values(day.clients).map((client) => client.models?.[model]);
+        existing.speedUsage = mergeSpeedUsage(existing.speedUsage, ...breakdowns.map((m) => m?.speedUsage));
+        for (const breakdown of breakdowns) {
+          for (const route of breakdown?.routes ?? []) existing.routes.add(route);
+        }
         modelUsageMap.set(model, existing);
       }
     }
@@ -624,6 +625,7 @@ export async function getPublicProfileResponse(
         tokens: data.tokens,
         cost: data.cost,
         speedUsage: data.speedUsage,
+        routes: data.routes.size ? [...data.routes].sort() : undefined,
         percentage: totalModelCost > 0 ? (data.cost / totalModelCost) * 100 : 0,
       }))
       .sort((a, b) => b.cost - a.cost || b.tokens - a.tokens);

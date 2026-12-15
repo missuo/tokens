@@ -61,6 +61,7 @@ pub fn describe_error(error: &(dyn std::error::Error + 'static)) -> String {
 pub struct PricingService {
     custom: CustomPricing,
     lookup: PricingLookup,
+    service_rates: HashMap<String, ModelPricing>,
 }
 
 impl PricingService {
@@ -83,10 +84,14 @@ impl PricingService {
         custom: CustomPricing,
         litellm_data: HashMap<String, ModelPricing>,
         openrouter_data: HashMap<String, ModelPricing>,
-        models_dev_data: HashMap<String, ModelPricing>,
+        mut models_dev_data: HashMap<String, ModelPricing>,
     ) -> Self {
+        let service_rates = models_dev_data
+            .extract_if(|key, _| key.starts_with(models_dev::SERVICE_PREFIX))
+            .collect();
         Self {
             custom,
+            service_rates,
             lookup: PricingLookup::new_with_archive(
                 litellm_data,
                 openrouter_data,
@@ -652,6 +657,26 @@ impl PricingService {
         let cache_write_rate = valid(result.pricing.cache_creation_input_token_cost).unwrap_or(0.0);
         let surcharge_per_token = (2.0 * input_rate - cache_write_rate).max(0.0);
         tokens_1h as f64 * surcharge_per_token
+    }
+
+    pub(crate) fn service_rate(
+        &self,
+        message: &crate::UnifiedMessage,
+        tier: &str,
+    ) -> Option<&ModelPricing> {
+        let provider = match message.provider_id.as_str() {
+            "codex" => "openai",
+            other => other,
+        };
+        let key = format!(
+            "{}{provider}/{}/{tier}",
+            models_dev::SERVICE_PREFIX,
+            message.model_id
+        )
+        .to_lowercase();
+        self.service_rates
+            .get(&key)
+            .filter(|rate| rate.covers_usage(&message.tokens))
     }
 
     pub fn covers_usage_with_provider(

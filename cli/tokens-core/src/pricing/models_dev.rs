@@ -17,7 +17,12 @@ struct Provider {
 struct Model {
     id: Option<String>,
     cost: Option<ModelCost>,
+    experimental: Option<serde_json::Value>,
 }
+
+// Keep explicit service rates in the same disk snapshot as base prices.
+// PricingService removes these keys before constructing the model index.
+pub(super) const SERVICE_PREFIX: &str = "\0service/";
 
 #[derive(Deserialize)]
 struct ModelCost {
@@ -85,6 +90,30 @@ fn map_providers(providers: HashMap<String, Provider>) -> PricingDataset {
             let Some(pricing) = model.cost.and_then(cost_to_pricing) else {
                 continue;
             };
+            if let Some(modes) = model
+                .experimental
+                .as_ref()
+                .and_then(|v| v["modes"].as_object())
+            {
+                for mode in modes.values() {
+                    let Some(tier) = mode
+                        .pointer("/provider/body/service_tier")
+                        .and_then(|v| v.as_str())
+                    else {
+                        continue;
+                    };
+                    let Some(rate) = serde_json::from_value(mode["cost"].clone())
+                        .ok()
+                        .and_then(cost_to_pricing)
+                    else {
+                        continue;
+                    };
+                    result.insert(
+                        format!("{SERVICE_PREFIX}{provider_id}/{model_id}/{tier}").to_lowercase(),
+                        rate,
+                    );
+                }
+            }
             result.insert(format!("{provider_id}/{model_id}").to_lowercase(), pricing);
         }
     }

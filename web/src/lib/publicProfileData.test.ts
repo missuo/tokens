@@ -104,6 +104,46 @@ test("public profile preserves and merges nested model speedUsage across devices
   expect(day.totals.tokens).toBe(600);
 });
 
+test("routes merge across devices and days only for the actual model", async () => {
+  const row = (routes: string[], date: string) => {
+    const day = claudeRow({ "gpt-5": model(100), other: model(10) });
+    const { models } = day.sourceBreakdown.claude;
+    return {
+      ...day,
+      date,
+      sourceBreakdown: {
+        codex: {
+          ...day.sourceBreakdown.claude,
+          models: { ...models, "gpt-5": { ...models["gpt-5"], routes } },
+        },
+      },
+    };
+  };
+  selectResults.push(
+    [{ id: "u1", username: "alice", bannedAt: null }],
+    [{ totalTokens: 330, totalCost: 3.3 }],
+    [],
+    [
+      row(["group/a"], "2026-10-01"),
+      row(["auto/b", "group/a"], "2026-10-01"),
+      row(["group/c"], "2026-10-02"),
+    ],
+    [],
+  );
+  const response = await getPublicProfileResponse(
+    new Request("http://tokens.internal/api/users/alice"),
+    { params: Promise.resolve({ username: "alice" }) },
+    "period",
+  );
+  const body = await response.json();
+  expect(body.modelUsage[0]).toMatchObject({
+    model: "gpt-5", tokens: 300, routes: ["auto/b", "group/a", "group/c"],
+  });
+  expect(body.modelUsage[1].routes).toBeUndefined();
+  const merged = body.contributions.find((day: { date: string }) => day.date === "2026-10-01");
+  expect(merged.clients[0].models["gpt-5"].routes).toEqual(["auto/b", "group/a"]);
+});
+
 test("scans supersede archive days and invalidate indivisible cache totals without changing rank usage", async () => {
   const origin = "claude-stats-cache";
   for (const covered of [false, true]) {

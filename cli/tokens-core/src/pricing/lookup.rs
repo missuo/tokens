@@ -3096,7 +3096,7 @@ pub(super) const ARCHIVE_SOURCE: &str = "Tokens Archive";
 
 pub(crate) fn is_routing_label(model_id: &str) -> bool {
     let lower = model_id.trim().to_lowercase();
-    ROUTING_LABELS.contains(&lower.as_str())
+    ROUTING_LABELS.contains(&lower.as_str()) || crate::sessions::magpie::is_route(&lower)
 }
 
 pub(crate) fn is_unpriced_provider(provider_id: &str) -> bool {

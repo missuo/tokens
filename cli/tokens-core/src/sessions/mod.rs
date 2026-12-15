@@ -44,6 +44,7 @@ pub mod kimi;
 pub mod kiro;
 pub mod kwwk;
 pub mod lmstudio;
+pub(crate) mod magpie;
 pub mod mcode;
 pub mod micode;
 pub mod mizar;
@@ -125,6 +126,9 @@ pub struct UnifiedMessage {
     /// Explicit evidence only; None means unknown, not Standard.
     #[serde(default)]
     pub inference_speed: Option<crate::speed::InferenceSpeed>,
+    /// Joined after cache lookup: the gateway ledger can change independently.
+    #[serde(skip)]
+    pub route: Option<Box<magpie::Route>>,
 }
 
 const fn default_message_count() -> i32 {
@@ -369,6 +373,7 @@ impl UnifiedMessage {
             model_attribution_conflicted: false,
             cache_write_1h: 0,
             inference_speed: None,
+            route: None,
         }
     }
 

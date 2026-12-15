@@ -412,6 +412,7 @@ fn headless_thread_started_id(line: &str) -> Option<String> {
 /// a turn the rollout does not hold is the only record of that turn.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CodexTurnCoverage {
+    pub responses: super::magpie::Responses,
     /// Turn ids a usage message was emitted under.
     pub turn_ids: std::collections::HashSet<String>,
     /// Usage was emitted with no turn id in effect. Rollouts written before
@@ -890,7 +891,8 @@ fn parse_codex_reader<R: BufRead>(
                     // dedup and monotonicity checks — never as a direct delta source.
                     let total_usage = info.total_token_usage.as_ref().map(CodexTotals::from_usage);
                     let last_usage = info.last_token_usage.as_ref().map(CodexTotals::from_usage);
-                    let compaction = state.pending_compaction.take().filter(|(_, _, compacted)| {
+                    let record = state.pending_compaction.take();
+                    let compaction = record.as_ref().filter(|(_, _, compacted)| {
                         *compacted
                             && total_usage.is_some()
                             && total_usage == Some(state.previous_totals.unwrap_or_default())
@@ -911,7 +913,7 @@ fn parse_codex_reader<R: BufRead>(
                     state.forked_child_inherited_baseline = None;
                     state.forked_child_inherited_reported_total = None;
 
-                    let (tokens, next_totals) = if let Some((usage, _, _)) = &compaction {
+                    let (tokens, next_totals) = if let Some((usage, _, _)) = compaction {
                         (usage.into_tokens(), total_usage)
                     } else {
                         match (total_usage, last_usage, state.previous_totals) {
@@ -1052,6 +1054,19 @@ fn parse_codex_reader<R: BufRead>(
                             dedup_scope_id,
                             total_usage,
                         );
+                    }
+                    if client == "codex" && super::magpie::is_route(&message.model_id) {
+                        let matched = compaction.or_else(|| {
+                            record.as_ref().filter(|(usage, _, compacted)| {
+                                !compacted && last_usage == Some(*usage)
+                            })
+                        });
+                        if let (Some(key), Some((_, id, _))) = (&message.dedup_key, matched) {
+                            state
+                                .turn_coverage
+                                .responses
+                                .record(key.clone(), Some(id.clone()));
+                        }
                     }
                     message.set_workspace(
                         state.session_workspace_key.clone(),
@@ -2472,6 +2487,7 @@ mod tests {
             "\n",
         );
         let expected_turns = |turns: &[&str]| CodexTurnCoverage {
+            responses: Default::default(),
             turn_ids: turns.iter().map(|turn| turn.to_string()).collect(),
             without_turn_id: false,
         };
@@ -2512,6 +2528,7 @@ mod tests {
         assert_eq!(
             parsed.state.turn_coverage,
             CodexTurnCoverage {
+                responses: Default::default(),
                 turn_ids: Default::default(),
                 without_turn_id: true,
             }
@@ -2535,6 +2552,7 @@ mod tests {
         assert_eq!(
             parsed.state.turn_coverage,
             CodexTurnCoverage {
+                responses: Default::default(),
                 turn_ids: ["turn-a".to_string()].into_iter().collect(),
                 without_turn_id: true,
             }
@@ -2583,6 +2601,7 @@ mod tests {
         assert_eq!(
             parsed.state.turn_coverage,
             CodexTurnCoverage {
+                responses: Default::default(),
                 turn_ids: ["turn-a", "turn-d"]
                     .map(str::to_string)
                     .into_iter()

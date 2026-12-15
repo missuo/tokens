@@ -1340,7 +1340,8 @@ fn parser_version(client: ClientId) -> u32 {
         // session present in both forms dedups (missuo/tokens#109, upstream
         // junhoyeo/tokscale#1423).
         // v14->v15: the cumulative-total dedup key drops the provider, so a copy with a rewritten provider dedups.
-        ClientId::Codex => 15,
+        // v16: keep routed response IDs in the per-rollout incremental state.
+        ClientId::Codex => 16,
         // v4->v5: jcode's assistant-message timestamp is now back-calculated
         // to the turn start (timestamp - tool_duration_ms) instead of using
         // the recorded (end-anchored) timestamp directly. Follow-up to #890.
@@ -1784,6 +1785,7 @@ impl From<ForkUnifiedMessageV5> for UnifiedMessage {
             model_attribution_conflicted: false,
             cache_write_1h: 0,
             inference_speed: None,
+            route: None,
         }
     }
 }
@@ -1836,6 +1838,7 @@ impl From<LegacyUnifiedMessageV7> for UnifiedMessage {
             // These layouts never recorded the 1-hour split.
             cache_write_1h: 0,
             inference_speed: None,
+            route: None,
         }
     }
 }
@@ -1917,6 +1920,7 @@ impl From<LegacyUnifiedMessageV8> for UnifiedMessage {
             model_attribution_conflicted: message.model_attribution_conflicted,
             cache_write_1h: message.cache_write_1h,
             inference_speed: None,
+            route: None,
         }
     }
 }
@@ -3966,7 +3970,7 @@ mod tests {
         // compaction usage, and v12->v13 decodes `.jsonl.zst` rollouts.
         // Each bump is what stops an existing cache from replaying the old
         // rows, so it has to be asserted rather than assumed.
-        assert_eq!(parser_version(ClientId::Codex), 15);
+        assert_eq!(parser_version(ClientId::Codex), 16);
         assert_eq!(parser_version(ClientId::Claude), 2);
     }
 

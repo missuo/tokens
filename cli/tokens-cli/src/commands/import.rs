@@ -1117,6 +1117,7 @@ fn add_row(day: &mut DayBuilder, client: &str, model: &str, tokens: TokenBreakdo
             cost: 0.0,
             messages: 0,
             speed_usage: Vec::new(),
+            routes: Default::default(),
         });
     entry.tokens += &tokens;
     entry.cost += cost;

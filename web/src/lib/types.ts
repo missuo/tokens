@@ -96,6 +96,7 @@ export interface ModelBreakdownData {
   messages: number;
   /** Known-speed usage only; absent entries and the remainder mean Unknown. */
   speedUsage?: SpeedUsage[];
+  routes?: string[];
 }
 
 /**
@@ -114,6 +115,7 @@ export interface ClientContribution {
   messages: number;
   /** CLI format only: known-speed usage for this client/model contribution. */
   speedUsage?: SpeedUsage[];
+  routes?: string[];
   /** Present when data comes from database (grouped by client with nested models) */
   models?: Record<string, ModelBreakdownData>;
 }

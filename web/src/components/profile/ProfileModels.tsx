@@ -138,16 +138,22 @@ export function ProfileModels({
           <ListBody>
             {filteredUsage.map((usage) => {
               const hasTiers = getSpeedTierRows(usage.speedUsage).length > 0;
+              const routes = usage.routes?.join(", ");
               return (
-              // Tier lines make the model cell taller, so the numeric cells
+              // Detail lines make the model cell taller, so the numeric cells
               // top-align with the model name instead of floating to the
               // middle of the grown row.
-              <ListRow key={usage.model} className={cn(hasTiers && "[&>*]:align-top")}>
+              <ListRow key={usage.model} className={cn((hasTiers || routes) && "[&>*]:align-top")}>
                 <ListPrimaryCell scope="row">
                   <ModelIdentity>
                     <ModelIcon model={usage.model} size={14} />
                     <ModelName>{usage.model}</ModelName>
                   </ModelIdentity>
+                  {routes && (
+                    <div className="mt-1 pl-[1.375rem] text-[0.6875rem] font-normal leading-snug text-muted-foreground [overflow-wrap:anywhere]">
+                      {t("profile.models.requestedVia", { routes })}
+                    </div>
+                  )}
                   <ModelSpeedTiers usage={usage} />
                 </ListPrimaryCell>
                 <ListCell data-label={t("profile.models.columnTokens")} $align="right">

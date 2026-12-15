@@ -274,6 +274,8 @@ pub struct ClientContribution {
     pub messages: i32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub speed_usage: Vec<speed::SpeedUsage>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub routes: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1992,8 +1994,11 @@ fn parse_all_messages_streaming<S: MessageSink>(
         })
         .collect();
     let mut codex_seen: HashSet<String> = HashSet::new();
+    let mut routes = sessions::magpie::Responses::default();
+    let codex_start = all_messages.len();
     let rollout_threads = codex_rollout_threads(codex_outcomes.iter().map(|(path, _)| path));
-    for (path, (outcome, turn_coverage)) in codex_outcomes {
+    for (path, (outcome, mut turn_coverage)) in codex_outcomes {
+        routes.merge(std::mem::take(&mut turn_coverage.responses));
         let mut owned_thread: Option<String> = None;
         let mut counted_under_codex = false;
         for message in outcome.messages {
@@ -2032,6 +2037,13 @@ fn parse_all_messages_streaming<S: MessageSink>(
             );
         }
     }
+
+    routes.resolve(
+        &mut all_messages[codex_start..],
+        home_dir,
+        use_env_roots,
+        pricing,
+    );
 
     // Release Codex before Copilot. This has to sit ahead of the Copilot
     // lane rather than after it: the desktop/vscode blocks below scan
@@ -4065,6 +4077,18 @@ fn has_positive_token_usage(tokens: &TokenBreakdown) -> bool {
         || tokens.reasoning > 0
 }
 
+fn pricing_covers_message(pricing: &pricing::PricingService, message: &UnifiedMessage) -> bool {
+    pricing.covers_usage_with_provider(
+        &message.model_id,
+        Some(&message.provider_id),
+        &message.tokens,
+    ) && message
+        .route
+        .as_ref()
+        .and_then(|route| route.nonstandard_tier())
+        .is_none_or(|tier| pricing.service_rate(message, tier).is_some())
+}
+
 fn prepare_submission_pricing(
     messages: Vec<UnifiedMessage>,
     pricing: Option<&pricing::PricingService>,
@@ -4091,11 +4115,7 @@ fn prepare_submission_pricing(
     for mut message in messages {
         let is_unpriced = has_positive_token_usage(&message.tokens)
             && !message.has_authoritative_cost()
-            && !pricing.covers_usage_with_provider(
-                &message.model_id,
-                Some(&message.provider_id),
-                &message.tokens,
-            );
+            && !pricing_covers_message(pricing, &message);
 
         if is_unpriced {
             // Resolution is consulted before the routing-label reason, not
@@ -4245,11 +4265,7 @@ fn validate_priced_messages(
     for message in messages {
         let unpriced = has_positive_token_usage(&message.tokens)
             && !message.has_authoritative_cost()
-            && !pricing.covers_usage_with_provider(
-                &message.model_id,
-                Some(&message.provider_id),
-                &message.tokens,
-            );
+            && !pricing_covers_message(pricing, message);
         if !unpriced {
             continue;
         }
@@ -4372,6 +4388,26 @@ fn apply_pricing_if_available(
     let Some(pricing) = pricing else {
         return;
     };
+
+    if let Some(tier) = message
+        .route
+        .as_ref()
+        .and_then(|route| route.nonstandard_tier())
+    {
+        if let Some(rate) = pricing.service_rate(message, tier) {
+            let t = &message.tokens;
+            message.cost = pricing::lookup::compute_cost(
+                rate,
+                t.input,
+                t.output,
+                t.cache_read,
+                t.cache_write,
+                t.reasoning,
+            );
+            message.mark_estimated_cost();
+        }
+        return;
+    }
 
     let base_cost = pricing.calculate_cost_with_provider(
         &message.model_id,
@@ -9844,6 +9880,102 @@ mod tests {
                 4,
             );
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn magpie_resolves_codex_after_dedup_and_refreshes_without_rollout_changes() {
+        let cache = tempfile::tempdir().unwrap();
+        let _env = redirect_cache_home(cache.path());
+        let home = tempfile::tempdir().unwrap();
+        let dir = client_scan_root(home.path(), ClientId::Codex);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut rollout = String::from(
+            "{\"type\":\"turn_context\",\"payload\":{\"model\":\"group/auto-gpt-5\"}}\n",
+        );
+        for (i, id) in ["first", "second", "duplicate", "duplicate", "wrong-count"]
+            .iter()
+            .enumerate()
+        {
+            let total = (i + 1) * 100;
+            let input = if *id == "wrong-count" { 99 } else { 100 };
+            rollout.push_str(&format!(r#"{{"type":"token_usage_record","payload":{{"response_id":"{id}","usage":{{"input_tokens":{input},"output_tokens":10}}}}}}
+{{"type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{total}}},"last_token_usage":{{"input_tokens":100,"output_tokens":10}}}}}}}}
+"#));
+        }
+        std::fs::write(dir.join("session.jsonl"), rollout).unwrap();
+        let data = pricing::models_dev::parse_dataset(r#"{"openai":{"models":{
+            "gpt-5":{"cost":{"input":2,"output":10},"experimental":{"modes":{"fast":{"provider":{"body":{"service_tier":"priority"}},"cost":{"input":4,"output":20}}}}},
+            "gpt-5-mini":{"cost":{"input":1,"output":3}}
+        }}}"#).unwrap();
+        let prices = pricing::PricingService::new_with_custom_and_models_dev(
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            data,
+        );
+        let scan = || {
+            parse_all_messages_with_pricing(
+                home.path().to_str().unwrap(),
+                &["codex".into()],
+                Some(&prices),
+            )
+        };
+        let unresolved = scan();
+        assert_eq!(unresolved.len(), 5);
+        assert!(unresolved
+            .iter()
+            .all(|m| m.cost == 0.0 && m.route.is_none()));
+        let ledger = home.path().join(".config/magpie/usage.jsonl");
+        std::fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+        let first = r#"{"agent":"codex","status":200,"response_id":"first","req":"group/auto-gpt-5","provider":"openai","model":"alias","served":"gpt-5","tier_served":"priority"}"#;
+        let second = r#"{"agent":"codex","status":200,"response_id":"second","req":"group/auto-gpt-5","provider":"openai","model":"gpt-5-mini"}"#;
+        std::fs::write(
+            &ledger,
+            format!(
+                "{first}\n{second}\n{}\n{}\n",
+                first.replace("first", "duplicate"),
+                second.replace("second", "wrong-count")
+            ),
+        )
+        .unwrap();
+        let messages = scan();
+        assert_eq!(messages.len(), 5);
+        assert_eq!(messages[0].model_id, "gpt-5");
+        assert!((messages[0].cost - 0.0006).abs() < 1e-10);
+        assert_eq!(messages[1].model_id, "gpt-5-mini");
+        assert!((messages[1].cost - 0.00013).abs() < 1e-10);
+        assert!(messages[2..]
+            .iter()
+            .all(|m| m.model_id == "group/auto-gpt-5" && m.cost == 0.0));
+        let (priced, zeroed, _, _) = prepare_submission_pricing(messages.clone(), Some(&prices));
+        assert_eq!((priced.len(), zeroed.len()), (2, 3));
+        let days = crate::aggregator::aggregate_by_date(messages);
+        assert_eq!(days[0].totals.tokens, 550);
+        assert_eq!(days[0].clients.len(), 3);
+        assert_eq!(
+            days[0]
+                .clients
+                .iter()
+                .filter(|c| c.routes.contains("group/auto-gpt-5"))
+                .count(),
+            2
+        );
+        std::fs::write(
+            &ledger,
+            format!(
+                "{first}\n{first}\n{}\n",
+                second.replace("\"status\"", "\"tier_served\":\"flex\",\"status\"")
+            ),
+        )
+        .unwrap();
+        let ambiguous = scan();
+        assert!(ambiguous[0].route.is_none());
+        assert_eq!(ambiguous[1].model_id, "gpt-5-mini");
+        assert_eq!(ambiguous[1].cost, 0.0);
+        assert!(prepare_submission_pricing(ambiguous, Some(&prices))
+            .0
+            .is_empty());
     }
 
     #[test]

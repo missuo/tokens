@@ -136,6 +136,9 @@ const ClientContributionSchema = z.object({
   messages: NonNegativeIntegerSchema,
   provenance: ClientContributionProvenanceSchema.optional(),
   speedUsage: z.array(SpeedUsageSchema).max(MAX_SPEED_USAGE_ENTRIES).optional(),
+  // Match the CLI's Magpie identifier alphabet, not arbitrary gateway metadata.
+  routes: z.array(z.string().max(128).regex(/^(group|auto)\/(?!.*:\/\/)[A-Za-z0-9._/:+-]+$/))
+    .max(64).transform((routes) => [...new Set(routes)].sort()).optional(),
 }).superRefine((contribution, ctx) => {
   const maxRevision = maxSupportedParserRevision(contribution.client);
 
@@ -946,16 +949,16 @@ export function generateSubmissionHash(data: SubmissionData): string {
             // (speed, source) order. When absent or empty the key is undefined
             // and JSON.stringify omits it, so legacy hashes are unchanged.
             speedUsage: mergeSpeedUsage(client.speedUsage),
+            routes: client.routes?.length ? client.routes : undefined,
           }))
           .sort((a, b) =>
             `${a.client}\u0000${a.providerId ?? ""}\u0000${a.modelId}`.localeCompare(
               `${b.client}\u0000${b.providerId ?? ""}\u0000${b.modelId}`
             ) ||
-            // Tie-break only on speed metadata so legacy payloads (where it is
-            // always absent) keep their previous stable-sort order.
+            // Tie-break on optional metadata, retaining legacy stable-sort order.
             JSON.stringify(a.speedUsage ?? []).localeCompare(
               JSON.stringify(b.speedUsage ?? [])
-            )
+            ) || JSON.stringify(a.routes ?? []).localeCompare(JSON.stringify(b.routes ?? []))
           ),
       }))
       .sort((a, b) => a.date.localeCompare(b.date)),

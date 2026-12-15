@@ -19,6 +19,7 @@ type Contribution = {
   messages: number;
   provenance?: { schemaVersion: number; messageCount: number; modelCount: number };
   speedUsage?: unknown[];
+  routes?: unknown[];
 };
 
 // Each contribution totals input + output + 16 tokens.
@@ -110,6 +111,43 @@ const fast = (source: "reported" | "selected", tokens: number, messages: number)
   source,
   tokens,
   messages,
+});
+
+describe("model route metadata", () => {
+  const routed = (routes?: unknown[], modelId = "gpt-5") =>
+    contrib("codex", modelId, 100, 20, 1, { routes });
+
+  test("accepts only bounded route identifiers and hashes them as a set", () => {
+    for (const routes of [[1], ["group/"], ["gpt-5"], ["auto/x?key=y"], ["group/with spaces"],
+      ["group/https://example.com"], ["auto/" + "x".repeat(128)], Array(65).fill("group/a")]) {
+      expect(validateSubmission(submission([routed(routes)])).errors.length).toBeGreaterThan(0);
+    }
+    expect(hashOf([routed([])])).toBe(hashOf([routed()]));
+    const tagged = hashOf([routed(["group/a", "auto/openai/gpt-6.1:fast+", "group/a"])]);
+    expect(tagged).not.toBe(hashOf([routed()]));
+    expect(tagged).toBe(hashOf([routed(["auto/openai/gpt-6.1:fast+", "group/a"])]));
+  });
+
+  test("corrected history replaces the routing key without counting usage twice", () => {
+    const aggregate = (clients: Contribution[]) => {
+      const result = validateSubmission(submission(clients));
+      expect(result.errors).toEqual([]);
+      return aggregateIncomingClientBreakdowns(result.data!.contributions[0].clients.map((c) => ({
+        client: c.client, modelId: c.modelId, breakdown: clientContributionToBreakdownData(c),
+      })));
+    };
+    const stored = aggregate([routed(undefined, "group/a")]);
+    const corrected = aggregate([routed(["group/a"])]);
+    const clients = new Set(["codex"]);
+    const { merged } = mergeClientBreakdownsWithRegressionGuard(stored, corrected, clients);
+    expect(merged.codex.tokens).toBe(136);
+    expect(Object.keys(merged.codex.models)).toEqual(["gpt-5"]);
+    expect("routes" in merged.codex).toBe(false);
+    for (const routes of [undefined, [], ["auto/b"]]) {
+      const next = mergeClientBreakdownsWithRegressionGuard(merged, aggregate([routed(routes)]), clients);
+      expect(next.merged.codex.models["gpt-5"].routes).toEqual(routes ?? ["group/a"]);
+    }
+  });
 });
 
 describe("speedUsage submission contract", () => {

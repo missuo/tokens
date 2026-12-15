@@ -52,4 +52,5 @@ export interface ModelUsage {
   percentage: number;
   /** Known-speed usage across the scoped period; absent === all Unknown. */
   speedUsage?: SpeedUsage[];
+  routes?: string[];
 }

@@ -347,6 +347,7 @@ pub fn parse_fx_file(path: &Path) -> Vec<UnifiedMessage> {
             model_attribution_conflicted: false,
             cache_write_1h: 0,
             inference_speed: None,
+            route: None,
         });
     }
 
@@ -387,6 +388,7 @@ pub fn parse_fx_file(path: &Path) -> Vec<UnifiedMessage> {
                 model_attribution_conflicted: false,
                 cache_write_1h: 0,
                 inference_speed: None,
+                route: None,
             });
         }
     }
