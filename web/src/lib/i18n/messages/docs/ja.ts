@@ -121,6 +121,16 @@ const messages = {
     },
   },
 
+  api: {
+    title: "公開 API",
+    description: "missuo を公開アカウントの GitHub ユーザー名に置き換えてください。読み取り専用の JSON API はクロスオリジンに対応し、API キーは不要です。period は week（過去 7 日）、month（過去 30 日）、all（既定の全期間）から選べます。費用は米ドルで、インポートした履歴は含みません。",
+    profile: "プロフィールと合計使用量",
+    stats: "トークンの内訳と費用",
+    daily: "日別の使用量",
+    models: "モデル別の使用量",
+    limits: "結果は 60 秒間キャッシュされます。非公開または利用できないアカウントは 404 を返します。各インスタンスで 1 IP あたり毎分 60 回まで。429 の場合は Retry-After の秒数だけ待ってください。",
+  },
+
   verifiedBadge: {
     title: "認証バッジ",
     description:

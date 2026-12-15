@@ -104,6 +104,29 @@ test("public profile preserves and merges nested model speedUsage across devices
   expect(day.totals.tokens).toBe(600);
 });
 
+test("the all-time API includes models older than the profile chart", async () => {
+  for (const scope of ["chart", "period"] as const) {
+    selectResults.push(
+      [{ id: "u1", username: "alice", bannedAt: null }],
+      [{ totalTokens: 100 }],
+      [],
+      [
+        { ...claudeRow({ opus: model(23) }), date: "2020-01-01" },
+        claudeRow({ opus: model(77) }),
+      ],
+      [{ days: 0 }],
+    );
+    const response = await getPublicProfileResponse(
+      new Request("http://tokens.internal/api/users/alice"),
+      { params: Promise.resolve({ username: "alice" }) },
+      scope,
+    );
+    const body = await response.json();
+    expect(body.modelUsage[0].tokens).toBe(scope === "chart" ? 77 : 100);
+    expect(body.stats.activeDays).toBe(scope === "chart" ? 1 : 2);
+  }
+});
+
 test("model speed totals merge clients and follow the same period boundaries as tokens and cost", async () => {
   for (const [period, tokens, reportedFast, ultrafast] of [
     ["week", 600, 150, 0],

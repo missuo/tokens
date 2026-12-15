@@ -101,6 +101,7 @@ export interface PublicProfileRouteParams {
 export async function getPublicProfileResponse(
   request: Request,
   { params }: PublicProfileRouteParams,
+  scope: "chart" | "period" = "chart",
 ) {
   try {
     const { username } = await params;
@@ -475,7 +476,7 @@ export async function getPublicProfileResponse(
 
     // Calculate max cost for intensity
     const contributions = Array.from(aggregatedDaily.values());
-    const scopedContributions = contributions.filter(
+    const scopedContributions = scope === "period" ? contributions : contributions.filter(
       ({ date }) => date >= chartRange.start && date <= chartRange.end,
     );
     const maxCost = Math.max(...contributions.map((c) => c.cost), 0);
@@ -700,6 +701,7 @@ export type PublicProfilePageResult =
 export async function loadPublicProfileForPage(
   username: string,
   period: PublicProfilePeriod,
+  scope: "chart" | "period" = "chart",
 ): Promise<PublicProfilePageResult> {
   const load = unstable_cache(
     async (): Promise<PublicProfilePageResult> => {
@@ -709,6 +711,7 @@ export async function loadPublicProfileForPage(
           `http://tokens.internal/api/users/${encodeURIComponent(username)}${query}`,
         ),
         { params: Promise.resolve({ username }) },
+        scope,
       );
 
       if (response.status === 308) {
@@ -738,7 +741,7 @@ export async function loadPublicProfileForPage(
 
       return { data: await response.json(), kind: "data" };
     },
-    ["public-profile-page", username, period],
+    ["public-profile-page", username, period, scope],
     {
       revalidate: 60,
       tags: [`user:${normalizeUsernameCacheKey(username)}`],

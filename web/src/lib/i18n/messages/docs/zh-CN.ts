@@ -120,6 +120,16 @@ const messages = {
     },
   },
 
+  api: {
+    title: "公开 API",
+    description: "将 missuo 换成公开账号的 GitHub 用户名。只读接口返回 JSON，支持跨域，无需 API Key。period 可选 week（近 7 天）、month（近 30 天）或 all（默认全部）。费用以美元计，不包含导入的历史数据。",
+    profile: "公开资料和用量汇总",
+    stats: "Token 明细和费用",
+    daily: "每日用量",
+    models: "各模型用量",
+    limits: "结果缓存 60 秒。私有或不可用的账号返回 404。每个实例每分钟允许每个 IP 请求 60 次。收到 429 时，请按 Retry-After 指定的秒数等待后再试。",
+  },
+
   verifiedBadge: {
     title: "认证徽章",
     description:

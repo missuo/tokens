@@ -499,6 +499,20 @@ export default async function DocsPage() {
         </Section>
 
         <Section
+          id="public-api"
+          title={t("docs.api.title")}
+          description={t("docs.api.description")}
+        >
+          <CommandBlock commands={[
+            { command: "curl https://tokens.ci/api/v1/users/missuo", noteKey: "docs.api.profile" },
+            { command: "curl 'https://tokens.ci/api/v1/users/missuo/stats?period=week'", noteKey: "docs.api.stats" },
+            { command: "curl 'https://tokens.ci/api/v1/users/missuo/daily?period=month'", noteKey: "docs.api.daily" },
+            { command: "curl https://tokens.ci/api/v1/users/missuo/models", noteKey: "docs.api.models" },
+          ]} />
+          <p className="mt-3 text-sm leading-relaxed text-muted-foreground">{t("docs.api.limits")}</p>
+        </Section>
+
+        <Section
           id="private"
           title={t("docs.privateMode.title")}
           description={t("docs.privateMode.description")}

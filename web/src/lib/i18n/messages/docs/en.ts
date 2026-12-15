@@ -142,6 +142,16 @@ const messages = {
     },
   },
 
+  api: {
+    title: "Public API",
+    description: "Replace missuo with a public GitHub username. These read-only JSON endpoints support cross-origin requests without an API key. Use period=week (7 days), month (30 days) or all (default). Costs are in USD. Imported history is excluded.",
+    profile: "Profile and usage totals",
+    stats: "Token breakdown and cost",
+    daily: "Daily usage",
+    models: "Usage by model",
+    limits: "Results are cached for 60 seconds. Private or unavailable profiles return 404. Allow 60 requests per IP per minute per instance. On 429, wait for the number of seconds in Retry-After.",
+  },
+
   verifiedBadge: {
     title: "The verified badge",
     description:
