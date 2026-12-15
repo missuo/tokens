@@ -63,6 +63,7 @@ export interface ProfileViewProps {
   socialLinks?: ProfileSocialLink[];
   verified?: boolean;
   hasBackfill?: boolean;
+  archives?: { origin: string; start: string; end: string; tokens: number; cache: number }[];
   period: "all" | "month" | "week";
   onPeriodChange: (period: "all" | "month" | "week") => void;
   onEmbedClick: () => void;
@@ -225,6 +226,7 @@ export function ProfileView({
   socialLinks,
   verified,
   hasBackfill,
+  archives,
   period,
   onPeriodChange,
   onEmbedClick,
@@ -350,6 +352,23 @@ export function ProfileView({
           </Button>
         </div>
       </header>
+
+      {period === "all" && !!archives?.length && (
+        <section className="mt-5 space-y-2 rounded-lg border bg-muted/30 px-4 py-3 text-sm">
+          <p className="text-muted-foreground">{t("profile.stats.archiveNote")}</p>
+          {archives.map(({ origin, start, end, tokens, cache }) => (
+            <div key={origin} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 tabular-nums">
+              <span className="break-all">{origin} · {start}{start !== end && ` – ${end}`}</span>
+              <span className="font-medium">
+                {origin === "claude-stats-cache"
+                  ? t("profile.stats.archiveIO", { count: tokens.toLocaleString(locale) })
+                  : t("profile.units.token", { count: tokens })}
+                {cache > 0 && ` + ${t("profile.stats.archiveCache", { count: cache.toLocaleString(locale) })}`}
+              </span>
+            </div>
+          ))}
+        </section>
+      )}
 
       <Separator className="my-7" />
 

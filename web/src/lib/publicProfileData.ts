@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { canonicalUrl } from "@/lib/canonicalUrl";
 import { unstable_cache } from "next/cache";
-import { db, users, submissions, dailyBreakdown, archivedBreakdown } from "@/lib/db";
+import { db, users, submissions, dailyBreakdown, archivedBreakdown, archivedWindowTotals } from "@/lib/db";
 import { eq, desc, sql, and, gte, lte } from "drizzle-orm";
 import {
   AmbiguousUsernameError,
@@ -251,19 +251,51 @@ export async function getPublicProfileResponse(
           .where(dailyBreakdownFilter)
           .orderBy(dailyBreakdown.date),
 
-        // Presence check only. Reconstructed usage never joins the totals or
-        // the graph above — it is a separate table precisely so it cannot —
-        // but the profile still has to disclose that some history was
-        // imported rather than scanned.
+        // Another device can submit a real transcript *after* an import.
+        // Suppress the affected archive day and any indivisible window sum.
         db
-          .select({ days: sql<number>`COUNT(*)` })
+          .select({
+            date: archivedBreakdown.date,
+            origin: archivedBreakdown.origin,
+            tokens: archivedBreakdown.tokens,
+            covered: sql<boolean>`EXISTS (
+              SELECT 1 FROM daily_breakdown d JOIN submissions s ON s.id = d.submission_id
+              WHERE s.user_id = ${user.id} AND d.date = archived_breakdown.date AND d.tokens > 0
+                AND (archived_breakdown.source_breakdown ? 'unknown' OR d.source_breakdown ? 'unknown'
+                  OR COALESCE(d.source_breakdown, '{}'::jsonb) = '{}'::jsonb
+                  OR d.source_breakdown ?| ARRAY(SELECT jsonb_object_keys(archived_breakdown.source_breakdown)))
+            )`,
+          })
           .from(archivedBreakdown)
           .where(eq(archivedBreakdown.userId, user.id)),
       ]);
 
     const [stats] = statsResult;
     const [latestSubmission] = latestSubmissionResult;
-    const archivedDayCount = Number(archivedResult[0]?.days ?? 0);
+    const archives = new Map<string, { origin: string; start: string; end: string; tokens: number; cache: number }>();
+    const incomplete = new Set<string>();
+    for (const { origin, date, tokens, covered } of archivedResult) {
+      if (covered) {
+        incomplete.add(origin);
+        continue;
+      }
+      const summary = archives.get(origin) ?? { origin, start: date, end: date, tokens: 0, cache: 0 };
+      if (date < summary.start) summary.start = date;
+      if (date > summary.end) summary.end = date;
+      summary.tokens += tokens;
+      archives.set(origin, summary);
+    }
+    if (archives.size && period === "all") {
+      const windows = await db.select({ origin: archivedWindowTotals.origin, totals: archivedWindowTotals.totals })
+        .from(archivedWindowTotals).where(eq(archivedWindowTotals.userId, user.id));
+      for (const { origin, totals } of windows) {
+        const summary = archives.get(origin);
+        if (!summary || incomplete.has(origin)) continue;
+        for (const models of Object.values(totals)) {
+          for (const model of Object.values(models)) summary.cache += model.cacheRead + model.cacheWrite;
+        }
+      }
+    }
     const rank = (rankResult as unknown as { rank: number }[])[0]?.rank || null;
 
     // Nested model shape, including optional known-speed metadata.
@@ -667,11 +699,8 @@ export async function getPublicProfileResponse(
         ? periodModels
         : latestSubmission?.modelsUsed || [],
       mcpServers: latestSubmission?.mcpServers || [],
-      // Drives the "Includes imported history" badge. Read from the archive
-      // table rather than a flag on the submission: presence of a
-      // reconstructed row is the fact being disclosed, and it stays accurate
-      // if those rows are ever removed. Ranking never sees them either way.
-      hasBackfill: archivedDayCount > 0,
+      hasBackfill: archives.size > 0,
+      archives: period === "all" ? Array.from(archives.values()) : [],
       modelUsage,
       contributions: graphContributions,
     }, user.isPrivate

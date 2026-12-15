@@ -4,6 +4,7 @@ import { z } from "zod";
 import { db, archivedBreakdown, archivedWindowTotals } from "@/lib/db";
 import { getSessionFromRequest } from "@/lib/auth/requestSession";
 import { revalidateUsernamePaths, normalizeUsernameCacheKey } from "@/lib/db/usernameLookup";
+import { revalidateTag } from "next/cache";
 
 /**
  * Ingest usage that predates the CLI install, reconstructed from a provider's
@@ -34,8 +35,8 @@ const DateSchema = z
     );
   }, "date must be a real calendar date");
 
-const NonNegativeInt = z.number().finite().int().min(0);
-const NonNegativeNum = z.number().finite().min(0);
+const NonNegativeInt = z.number().finite().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const NonNegativeNum = z.number().finite().min(0).max(9999999999.9999);
 
 const ModelSchema = z.object({
   tokens: NonNegativeInt,
@@ -67,8 +68,8 @@ const DaySchema = z.object({
   input: NonNegativeInt,
   output: NonNegativeInt,
   clients: z.record(z.string().min(1).max(64), ClientSchema).refine(
-    (clients) => Object.keys(clients).length <= MAX_CLIENTS,
-    `at most ${MAX_CLIENTS} clients per day`,
+    (clients) => Object.keys(clients).length > 0 && Object.keys(clients).length <= MAX_CLIENTS,
+    `between 1 and ${MAX_CLIENTS} clients per day`,
   ),
 });
 
@@ -188,7 +189,27 @@ export async function POST(request: Request) {
   // window, so running it twice must leave the same rows behind — adding to
   // them would double the history, which is the failure this whole separation
   // exists to avoid.
-  await db.transaction(async (tx) => {
+  const conflict = await db.transaction(async (tx) => {
+    // Serialize replacements from different devices. A local cutoff cannot
+    // account for other machines or another export of the same client's days.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('archive'), hashtext(${session.id}))`);
+    const coverage = days.map(day => ({ date: day.date, clients: Object.keys(day.clients) }));
+    const [overlap] = await tx.execute<{ date: string }>(sql`
+      WITH incoming AS (
+        SELECT * FROM jsonb_to_recordset(${JSON.stringify(coverage)}::jsonb) AS i(date date, clients text[])
+      ), existing AS (
+        SELECT d.date, d.source_breakdown FROM daily_breakdown d
+        JOIN submissions s ON d.submission_id = s.id WHERE s.user_id = ${session.id} AND d.tokens > 0
+        UNION ALL
+        SELECT date, source_breakdown FROM archived_breakdown
+        WHERE user_id = ${session.id} AND origin <> ${origin}
+      )
+      SELECT i.date::text AS date FROM incoming i JOIN existing e USING (date)
+      WHERE 'unknown' = ANY(i.clients) OR e.source_breakdown ? 'unknown'
+        OR e.source_breakdown ?| i.clients OR COALESCE(e.source_breakdown, '{}'::jsonb) = '{}'::jsonb
+      LIMIT 1`);
+    if (overlap) return overlap.date;
+
     for (let i = 0; i < rows.length; i += 500) {
       await tx
         .insert(archivedBreakdown)
@@ -261,7 +282,14 @@ export async function POST(request: Request) {
     );
   });
 
-  revalidateUsernamePaths(normalizeUsernameCacheKey(session.username));
+  if (conflict) {
+    return NextResponse.json({
+      error: "Overlapping usage",
+      detail: `Existing scans or another archive already cover ${conflict}. No data was replaced.`,
+    }, { status: 409 });
+  }
+  revalidateTag(`user:${normalizeUsernameCacheKey(session.username)}`, { expire: 0 });
+  revalidateUsernamePaths(session.username);
 
   return NextResponse.json({
     success: true,
