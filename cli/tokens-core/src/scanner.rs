@@ -4182,11 +4182,7 @@ mod tests {
         File::create(path.join("nested").join("session.json").join("session.json")).unwrap();
 
         let files = scan_directory(path.to_str().unwrap(), "freehand-session-json");
-        let names: Vec<String> = files
-            .iter()
-            .map(|file| file.strip_prefix(path).unwrap().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(names, vec!["20261211-141354-406d54/session.json"]);
+        assert_eq!(files, vec![session.join("session.json")]);
 
         // Pointing the scan root directly at one session directory also works.
         let direct = scan_directory(session.to_str().unwrap(), "freehand-session-json");

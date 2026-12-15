@@ -474,11 +474,7 @@ pub fn parse_freehand_session(session_json: &Path) -> Vec<UnifiedMessage> {
         None => return Vec::new(),
     };
     let session = read_json(session_json).unwrap_or(Value::Null);
-    let session_id = session
-        .get("id")
-        .and_then(non_empty_string)
-        .map(str::to_string)
-        .unwrap_or_else(|| session_id_from_dir(session_dir));
+    let session_id = session_id_from_dir(session_dir);
 
     let config = read_json(&session_dir.join("config.json"));
     let config_model = config
@@ -769,6 +765,26 @@ mod tests {
             msg.dedup_key.as_deref(),
             Some("freehand:meta:20261211-141354-406d54")
         );
+    }
+
+    #[test]
+    fn renamed_session_reads_the_trace_for_its_directory() {
+        let fx = fixture();
+        fs::write(&fx.session_json, r#"{"id":"original"}"#).unwrap();
+        let old_trace = fx.trace_dir.with_file_name("original");
+        for (dir, count) in [(&old_trace, 71), (&fx.trace_dir, 23)] {
+            write_lines(
+                &dir.join("requests.jsonl"),
+                &[serde_json::json!({
+                    "n": 1, "kind": "response", "ts": 1796966036, "ok": true,
+                    "usage": {"input_tokens": count}
+                }).to_string()],
+            );
+        }
+        let messages = parse_freehand_session(&fx.session_json);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].session_id, "20261211-141354-406d54");
+        assert_eq!(messages[0].tokens.input, 23);
     }
 
     #[test]
