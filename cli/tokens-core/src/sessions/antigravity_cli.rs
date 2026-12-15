@@ -1035,7 +1035,7 @@ fn non_empty_string_field(buf: &[u8], field: u64) -> Option<&str> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
     use rusqlite::{params, Connection};
 
