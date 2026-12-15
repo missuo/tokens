@@ -1,6 +1,6 @@
 {
   "name": "tokens-cli-win32-arm64-msvc",
-  "version": "27.4.4",
+  "version": "27.5.0",
   "description": "tokens CLI binary for win32 arm64 msvc",
   "license": "MIT",
   "type": "module",
