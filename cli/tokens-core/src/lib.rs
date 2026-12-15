@@ -3286,31 +3286,65 @@ fn parse_all_messages_streaming<S: MessageSink>(
     }
 
     // Sync-cache JSONL and on-disk conversation databases are merged (and
-    // de-duplicated per session) by `parse_antigravity_sources`.
-    let antigravity_messages: Vec<UnifiedMessage> =
-        sessions::antigravity::parse_antigravity_sources(scan_result.get(ClientId::Antigravity))
-            .into_iter()
-            .map(|mut msg| {
-                apply_pricing_if_available(&mut msg, pricing);
-                msg
-            })
-            .collect();
-    all_messages.extend(antigravity_messages);
-
-    let antigravity_cli_messages: Vec<UnifiedMessage> = scan_result
-        .get(ClientId::AntigravityCli)
+    // de-duplicated per session) by `merge_antigravity_sources`. Only the
+    // databases go through the source cache: they are what a desktop install
+    // accumulates (often gigabytes), and without the cache every scan reopened
+    // and decoded all of them.
+    let (antigravity_db_paths, antigravity_sync_paths) =
+        sessions::antigravity::partition_antigravity_sources(
+            scan_result.get(ClientId::Antigravity),
+        );
+    let antigravity_db_outcomes: Vec<CachedParseOutcome> = antigravity_db_paths
         .par_iter()
-        .flat_map(|path| {
-            sessions::antigravity_cli::parse_antigravity_cli_file(path)
-                .into_iter()
-                .map(|mut msg| {
-                    apply_pricing_if_available(&mut msg, pricing);
-                    msg
-                })
-                .collect::<Vec<_>>()
+        .map(|path| {
+            load_or_parse_sqlite_source(
+                message_cache::CacheIdentity::for_client(ClientId::Antigravity),
+                path,
+                &source_cache,
+                pricing,
+                sessions::antigravity::parse_antigravity_db,
+            )
         })
         .collect();
-    all_messages.extend(antigravity_cli_messages);
+    let mut antigravity_db_messages = Vec::new();
+    for outcome in antigravity_db_outcomes {
+        antigravity_db_messages.extend(outcome.messages);
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        }
+    }
+    let antigravity_sync_messages: Vec<UnifiedMessage> = antigravity_sync_paths
+        .par_iter()
+        .flat_map(|path| sessions::antigravity::parse_antigravity_file(path))
+        .map(|mut msg| {
+            apply_pricing_if_available(&mut msg, pricing);
+            msg
+        })
+        .collect();
+    all_messages.extend(sessions::antigravity::merge_antigravity_sources(
+        antigravity_db_messages,
+        antigravity_sync_messages,
+    ));
+
+    let antigravity_cli_outcomes: Vec<CachedParseOutcome> = scan_result
+        .get(ClientId::AntigravityCli)
+        .par_iter()
+        .map(|path| {
+            load_or_parse_sqlite_source(
+                message_cache::CacheIdentity::for_client(ClientId::AntigravityCli),
+                path,
+                &source_cache,
+                pricing,
+                sessions::antigravity_cli::parse_antigravity_cli_file,
+            )
+        })
+        .collect();
+    for outcome in antigravity_cli_outcomes {
+        all_messages.extend(outcome.messages);
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        }
+    }
 
     // Trae API dump uses exact dollar_float totals, so pricing lookup is not needed.
     let trae_messages: Vec<UnifiedMessage> = scan_result
@@ -5296,6 +5330,69 @@ mod tests {
             1,
             "warm cache hit must not invoke the Cursor parser again"
         );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_antigravity_conversation_databases_use_the_source_cache() {
+        use sessions::antigravity_cli::tests::{build_row, write_conversation};
+
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let home = source_home.path().to_str().unwrap();
+
+        let desktop_dir = source_home.path().join(".gemini/antigravity/conversations");
+        let cli_dir = std::path::PathBuf::from(
+            ClientId::AntigravityCli
+                .data()
+                .resolve_path_with_env_strategy(home, false),
+        );
+        std::fs::create_dir_all(&desktop_dir).unwrap();
+        std::fs::create_dir_all(&cli_dir).unwrap();
+        let desktop_db = desktop_dir.join("desktop.db");
+        let cli_db = cli_dir.join("cli.db");
+        write_conversation(
+            &desktop_db,
+            &[build_row(Some("gemini-3-flash-a"), None, "resp-desktop")],
+        );
+        write_conversation(
+            &cli_db,
+            &[build_row(Some("gemini-3-flash-a"), None, "resp-cli")],
+        );
+
+        let clients = ["antigravity".to_string(), "antigravity-cli".to_string()];
+        let cold = parse_all_messages_with_pricing(home, &clients, None);
+        assert_eq!(cold.len(), 2);
+
+        let persisted = message_cache::SourceMessageCache::load();
+        for (client, db) in [
+            (ClientId::Antigravity, &desktop_db),
+            (ClientId::AntigravityCli, &cli_db),
+        ] {
+            assert!(
+                persisted
+                    .get(message_cache::CacheIdentity::for_client(client), db)
+                    .is_some(),
+                "a cold scan should cache {}",
+                db.display()
+            );
+        }
+
+        let warm = parse_all_messages_with_pricing(home, &clients, None);
+        assert_eq!(warm, cold);
+
+        // A new generation rewrites the database; the cached entry must not
+        // hide it.
+        let conn = rusqlite::Connection::open(&desktop_db).unwrap();
+        conn.execute(
+            "INSERT INTO gen_metadata (idx, data, size) VALUES (1, ?1, 0)",
+            rusqlite::params![build_row(Some("gemini-3-flash-a"), None, "resp-desktop-2")],
+        )
+        .unwrap();
+        drop(conn);
+        let refreshed = parse_all_messages_with_pricing(home, &clients, None);
+        assert_eq!(refreshed.len(), 3);
     }
 
     #[test]

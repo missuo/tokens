@@ -1,6 +1,5 @@
 use super::UnifiedMessage;
 use crate::{pricing, provider_identity, TokenBreakdown};
-use rayon::prelude::*;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -13,7 +12,35 @@ fn is_conversation_db(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("db"))
 }
 
-/// Parse every Antigravity source the scanner found and merge them.
+/// Parse every Antigravity source the scanner found and merge them, without
+/// the source cache the scan itself uses for conversation databases.
+#[cfg(test)]
+pub fn parse_antigravity_sources(paths: &[PathBuf]) -> Vec<UnifiedMessage> {
+    let (db_paths, cache_paths) = partition_antigravity_sources(paths);
+    let db_messages: Vec<UnifiedMessage> = db_paths
+        .iter()
+        .flat_map(|path| parse_antigravity_db(path))
+        .collect();
+    let cache_messages: Vec<UnifiedMessage> = cache_paths
+        .iter()
+        .flat_map(|path| parse_antigravity_file(path))
+        .collect();
+    merge_antigravity_sources(db_messages, cache_messages)
+}
+
+/// Split scanned paths into conversation databases and `antigravity sync`
+/// cache files, each in scan order.
+pub fn partition_antigravity_sources(paths: &[PathBuf]) -> (Vec<&PathBuf>, Vec<&PathBuf>) {
+    paths.iter().partition(|path| is_conversation_db(path))
+}
+
+/// Parse one desktop conversation database.
+pub fn parse_antigravity_db(path: &Path) -> Vec<UnifiedMessage> {
+    super::antigravity_cli::parse_antigravity_conversation_db(path, "antigravity")
+}
+
+/// Merge parsed conversation-database messages (in database scan order) with
+/// parsed sync-cache messages.
 ///
 /// Two sources describe the same conversations:
 ///
@@ -34,17 +61,10 @@ fn is_conversation_db(path: &Path) -> bool {
 /// per-row responseIds instead would double count if the RPC and on-disk
 /// spellings of an id ever differ. Sessions only present in the cache (older
 /// `.pb` conversations) are kept unchanged, so upgrading never loses history.
-pub fn parse_antigravity_sources(paths: &[PathBuf]) -> Vec<UnifiedMessage> {
-    let (db_paths, cache_paths): (Vec<&PathBuf>, Vec<&PathBuf>) =
-        paths.iter().partition(|path| is_conversation_db(path));
-
-    let db_messages: Vec<UnifiedMessage> = db_paths
-        .par_iter()
-        .flat_map(|path| {
-            super::antigravity_cli::parse_antigravity_conversation_db(path, "antigravity")
-        })
-        .collect();
-
+pub fn merge_antigravity_sources(
+    db_messages: Vec<UnifiedMessage>,
+    cache_messages: Vec<UnifiedMessage>,
+) -> Vec<UnifiedMessage> {
     // The same cascade could in principle be present under both the stable and
     // the Insiders data dir; keep the first copy of each response.
     let mut seen_response_ids: HashSet<String> = HashSet::new();
@@ -63,12 +83,11 @@ pub fn parse_antigravity_sources(paths: &[PathBuf]) -> Vec<UnifiedMessage> {
         .map(|message| message.session_id.clone())
         .collect();
 
-    let cache_messages: Vec<UnifiedMessage> = cache_paths
-        .par_iter()
-        .flat_map(|path| parse_antigravity_file(path))
-        .filter(|message| !db_sessions.contains(&message.session_id))
-        .collect();
-    messages.extend(cache_messages);
+    messages.extend(
+        cache_messages
+            .into_iter()
+            .filter(|message| !db_sessions.contains(&message.session_id)),
+    );
     messages
 }
 
