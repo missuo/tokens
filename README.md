@@ -444,6 +444,30 @@ and create or revoke read tokens, in [Settings](https://tokens.ci/settings).
 
 On every public profile, device names are shown masked (`jo****ro`).
 
+### Importing older usage
+
+Preview an import locally before uploading. Remove `--dry-run` to replace the
+entire archive for that format on your profile. The archive follows your profile
+visibility and never changes scanned totals, the public usage API or rankings.
+
+```sh
+tokens import claude-stats-cache --upload --dry-run
+tokens import history.json --format clawdboard --upload --dry-run
+tokens import daily.json --format ccusage --upload --dry-run
+```
+
+For clawdboard and ccusage, export only days before the first surviving local
+usage. If no sessions survive, specify `--scanned-from YYYY-MM-DD` with the
+first date covered by normal scans. Prefer `ccusage daily --by-agent --json`
+to identify clients. Without `--upload` or `--scanned-from`, these two formats
+still convert to local graph JSON.
+
+Claude recovery checks `stats-cache.json` against surviving transcripts by
+day and model. If they disagree, it stops. Daily counts combine input and output;
+verified cache totals cover the whole historical window, never individual days.
+Keep your Claude Code transcripts longer with `cleanupPeriodDays` in Claude
+Code settings. A cache cannot recover missing conversations.
+
 ### Cloud agent sessions
 
 Claude Code on the web runs in a cloud VM that `tokens serve` never sees.

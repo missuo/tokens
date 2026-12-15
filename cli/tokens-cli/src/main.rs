@@ -87,7 +87,7 @@ enum Commands {
         #[arg(
             long,
             default_value = "clawdboard",
-            help = "Export format (clawdboard or ccusage)"
+            help = "Export format (clawdboard, ccusage or claude-stats-cache)"
         )]
         format: String,
         #[arg(
@@ -97,6 +97,18 @@ enum Commands {
         output: Option<String>,
         #[arg(long, help = "Parse and summarize only; do not emit normalized JSON")]
         dry_run: bool,
+        #[arg(
+            long,
+            conflicts_with = "output",
+            help = "Replace this format's unranked profile archive (preview with --dry-run)"
+        )]
+        upload: bool,
+        #[arg(
+            long,
+            value_name = "YYYY-MM-DD",
+            help = "Prepare an archive before this date (clawdboard or ccusage only)"
+        )]
+        scanned_from: Option<String>,
     },
     #[command(about = "Submit usage data to the Tokens social platform")]
     Submit {
@@ -762,7 +774,9 @@ fn main() -> Result<()> {
             format,
             output,
             dry_run,
-        }) => run_import_command(file, format, output, dry_run),
+            upload,
+            scanned_from,
+        }) => run_import_command(file, format, output, dry_run, upload, scanned_from),
         Some(Commands::Submit {
             clients,
             date,
@@ -2270,21 +2284,23 @@ fn prompt_star_repo(username: &str) -> Result<()> {
     Ok(())
 }
 
-/// Import a third-party aggregate export (currently clawdboard) and emit it as
-/// standard tokens JSON — the same shape `tokens graph` produces.
-///
-/// This deliberately does NOT upload: backfilled aggregates cannot be verified
-/// the way locally-scanned sessions are, so submitting them requires
-/// server-side support for tagging backfilled data distinctly from live CLI
-/// usage. See https://github.com/junhoyeo/tokscale/issues/888.
+/// Keep local graph conversion separate from the opt-in, unranked archive.
 fn run_import_command(
     file: String,
     format: String,
     output: Option<String>,
     dry_run: bool,
+    upload: bool,
+    scanned_from: Option<String>,
 ) -> Result<()> {
     use colored::Colorize;
+    use commands::import::archive;
 
+    let (file, format) = if file == "claude-stats-cache" {
+        (archive::claude_cache_path()?, file)
+    } else {
+        (file, format)
+    };
     let fmt = format.trim().to_lowercase();
     if !commands::import::SUPPORTED_FORMATS.contains(&fmt.as_str()) {
         return Err(anyhow::anyhow!(tr!(
@@ -2302,6 +2318,16 @@ fn run_import_command(
 
     let contents = commands::import::read_export(Path::new(&file))
         .map_err(|e| anyhow::anyhow!(tr!("cli.import.readFailed", file = file, error = e)))?;
+    if upload || scanned_from.is_some() || fmt == "claude-stats-cache" {
+        return archive::run(
+            &fmt,
+            &contents,
+            scanned_from.as_deref(),
+            output,
+            dry_run,
+            upload,
+        );
+    }
     let outcome = commands::import::parse_export(&fmt, &contents)?;
     let graph = &outcome.graph;
 

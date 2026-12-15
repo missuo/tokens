@@ -4,8 +4,7 @@
 //! `ccusage`'s own `daily --json` output (the `cc.json` that viberank and
 //! similar dashboards ingest). The importer normalizes either into tokens's
 //! native [`GraphResult`], which the CLI then writes out as standard tokens
-//! JSON (identical in shape to `tokens graph`) for review, archival, or a
-//! future server-supported backfill.
+//! JSON (identical in shape to `tokens graph`) for review or archival.
 //!
 //! Motivation: `tokens submit` computes totals from *raw* local session
 //! files. Once those files are gone (Claude Code deletes transcripts after
@@ -33,12 +32,10 @@
 //! [`ccusage_token_breakdown`] for why that matters when mapping into
 //! tokens's additive buckets.
 //!
-//! IMPORTANT — upload boundary: importing only *normalizes* data to a file. It
-//! does not submit anything to the leaderboard. Backfilled aggregates are not
-//! independently verifiable the way locally-scanned sessions are, so uploading
-//! them requires server-side support for tagging backfilled submissions
-//! distinctly from live CLI usage (so the two are not ranked identically).
-//! See <https://github.com/junhoyeo/tokscale/issues/888>.
+//! Upload is opt-in and only targets the unranked archive. Claude stats-cache
+//! goes directly to that shape: its daily input + output has no known split.
+
+pub mod archive;
 
 use crate::{t, tr};
 use anyhow::{bail, Context, Result};
@@ -50,8 +47,7 @@ use tokens_core::{
     DailyTotals, GraphResult, TokenBreakdown,
 };
 
-/// Import source formats understood by [`parse_export`].
-pub const SUPPORTED_FORMATS: &[&str] = &["clawdboard", "ccusage"];
+pub const SUPPORTED_FORMATS: &[&str] = &["clawdboard", "ccusage", "claude-stats-cache"];
 
 /// Result of a successful import.
 pub struct ImportOutcome {
@@ -66,8 +62,7 @@ pub struct ImportOutcome {
     /// Number of per-model rows with `cost > 0` but every token field `0`.
     /// The server rejects submissions shaped like this ("Cost submitted
     /// without tokens"), so these are surfaced as a warning rather than
-    /// silently dropped — this importer does not upload, so the row is kept
-    /// as-is for the caller to inspect. Cursor's legacy `premium-tool-call`
+    /// silently dropped. Cursor's legacy `premium-tool-call`
     /// rows are exempt (see [`is_cursor_legacy_tokenless`]), matching the
     /// server's own carve-out.
     pub suspect_cost_rows: usize,
@@ -692,6 +687,10 @@ fn model_family(model: &str) -> Option<&'static str> {
 /// Grouping matches [`parse_clawdboard_export`]: one [`DailyContribution`] per
 /// date, one [`ClientContribution`] per (client, model) within it.
 pub fn parse_ccusage_export(json: &str) -> Result<ImportOutcome> {
+    parse_ccusage(json, true)
+}
+
+fn parse_ccusage(json: &str, infer_clients: bool) -> Result<ImportOutcome> {
     let export: CcusageExport =
         serde_json::from_str(json).context(t!("commands.import.parseCcusageFailed"))?;
 
@@ -738,6 +737,15 @@ pub fn parse_ccusage_export(json: &str) -> Result<ImportOutcome> {
             .as_ref()
             .map(|m| m.agents.clone())
             .unwrap_or_default();
+        // Model families are a convenience in the local report, not evidence
+        // of which client generated a row in the user's permanent archive.
+        let attribute_row = |model: &str, unknown: &mut BTreeSet<String>| {
+            if infer_clients || agents.len() == 1 {
+                attribute(model, &agents, unknown)
+            } else {
+                attribute_agent("unknown", unknown)
+            }
+        };
         let day = days.entry(date.clone()).or_default();
 
         if row.agents.is_empty() && row.model_breakdowns.is_empty() {
@@ -751,7 +759,7 @@ pub fn parse_ccusage_export(json: &str) -> Result<ImportOutcome> {
             if row.models_used.len() > 1 {
                 multi_model_fallback_rows += 1;
             }
-            let client = attribute(&model, &agents, &mut unknown);
+            let client = attribute_row(&model, &mut unknown);
             let raw_cost = row
                 .declared_cost()
                 .map(|c| c.resolve(&mut unparseable_cost_rows))
@@ -778,7 +786,7 @@ pub fn parse_ccusage_export(json: &str) -> Result<ImportOutcome> {
 
         if row.agents.is_empty() {
             for mb in &row.model_breakdowns {
-                let client = attribute(&mb.model_name, &agents, &mut unknown);
+                let client = attribute_row(&mb.model_name, &mut unknown);
                 let (tokens, cost) = add_model_breakdown(
                     day,
                     &client,
