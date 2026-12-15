@@ -119,6 +119,10 @@ pub struct ScanResult {
     pub openclaw_dbs: Vec<PathBuf>,
     /// MiMo Code SQLite databases discovered under the data dir.
     pub micode_dbs: Vec<PathBuf>,
+    /// MiniMax Code local runtime SQLite databases (e.g.
+    /// `~/.minimax/v2/sqlite/runtime-state.sqlite`) and any configured extra
+    /// scan paths pointing at a runtime database or MiniMax home directory.
+    pub mcode_dbs: Vec<PathBuf>,
     /// Path to the OpenCode legacy JSON directory (for migration cache stat checks)
     pub opencode_json_dir: Option<PathBuf>,
     /// Devin CLI SQLite databases, including the default data path and any
@@ -155,6 +159,7 @@ impl Default for ScanResult {
             zcode_db: None,
             openclaw_dbs: Vec::new(),
             micode_dbs: Vec::new(),
+            mcode_dbs: Vec::new(),
             opencode_json_dir: None,
             devin_dbs: Vec::new(),
             copilot_vscode_sessions: Vec::new(),
@@ -1728,6 +1733,41 @@ fn discover_devin_cli_dbs(roots: impl IntoIterator<Item = PathBuf>) -> Vec<PathB
     )
 }
 
+/// Discover MiniMax Code local runtime SQLite databases (`runtime-state.sqlite`)
+/// without descending into `backups/`.
+///
+/// Each root may be a `.sqlite`/`.db` file itself, a MiniMax home directory
+/// (`~/.minimax`), or a `sqlite/` directory directly containing
+/// `runtime-state.sqlite`.
+fn discover_mcode_dbs(roots: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    for root in roots {
+        if root.is_file() {
+            let is_sqlite_file = root.extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("sqlite") || ext.eq_ignore_ascii_case("db")
+            });
+            if is_sqlite_file {
+                candidates.push(root);
+            }
+            continue;
+        }
+        if !root.is_dir() {
+            continue;
+        }
+        for relative in [
+            "v2/sqlite/runtime-state.sqlite",
+            "sqlite/runtime-state.sqlite",
+            "runtime-state.sqlite",
+        ] {
+            let candidate = join_native_path(&root, relative);
+            if candidate.is_file() {
+                candidates.push(candidate);
+            }
+        }
+    }
+    dedup_dbs_by_canonical_path(candidates)
+}
+
 /// Returns true if `name` matches the MiMo Code db naming rule:
 /// `mimocode.db` or `mimocode-<channel>.db`.
 fn is_micode_db_filename(name: &str) -> bool {
@@ -2403,6 +2443,7 @@ fn scan_all_clients_with_env_strategy_inner(
     let mut tasks: Vec<(ClientId, String, &str)> = Vec::new();
     let mut seen_scan_roots: HashSet<(ClientId, PathBuf)> = HashSet::new();
     let mut devin_cli_roots: Vec<PathBuf> = Vec::new();
+    let mut mcode_db_roots: Vec<PathBuf> = Vec::new();
     // Every OpenClaw agents root the scan covers; each is also searched for
     // per-agent SQLite transcript databases once the roots are settled.
     let mut openclaw_agent_roots: Vec<PathBuf> = Vec::new();
@@ -2499,6 +2540,8 @@ fn scan_all_clients_with_env_strategy_inner(
         } else {
             if client_id == ClientId::OpenClaw {
                 openclaw_agent_roots.push(path.clone());
+            } else if client_id == ClientId::Mcode {
+                mcode_db_roots.push(path.clone());
             }
             push_unique_scan_task(&mut tasks, &mut seen_scan_roots, client_id, path);
         }
@@ -2858,6 +2901,10 @@ fn scan_all_clients_with_env_strategy_inner(
                 root.join("mcode"),
             );
         }
+        // MiniMax Code local runtime SQLite store:
+        // `~/.minimax/v2/sqlite/runtime-state.sqlite` (plus any extra scan roots).
+        mcode_db_roots.push(PathBuf::from(join_native(home_dir, ".minimax")));
+        result.mcode_dbs = discover_mcode_dbs(mcode_db_roots);
     }
 
     if enabled.contains(&ClientId::OpenClaw) {
@@ -10291,5 +10338,69 @@ mod tests {
             false,
         );
         assert_eq!(result.get(ClientId::AntigravityCli), &vec![db]);
+    }
+
+    #[test]
+    fn scan_discovers_mcode_runtime_sqlite_and_skips_backups() {
+        let home = TempDir::new().unwrap();
+        let sqlite_dir = home.path().join(".minimax/v2/sqlite");
+        let backups_dir = sqlite_dir.join("backups");
+        fs::create_dir_all(&backups_dir).unwrap();
+
+        let runtime_db = sqlite_dir.join("runtime-state.sqlite");
+        File::create(&runtime_db).unwrap();
+        File::create(sqlite_dir.join("runtime-state.sqlite-wal")).unwrap();
+        File::create(backups_dir.join("runtime-state-before-v2-migration.sqlite")).unwrap();
+
+        let result = scan_all_clients_with_env_strategy(
+            home.path().to_str().unwrap(),
+            &["mcode".to_string()],
+            false,
+        );
+        assert_eq!(result.mcode_dbs, vec![runtime_db]);
+
+        let disabled = scan_all_clients_with_env_strategy(
+            home.path().to_str().unwrap(),
+            &["claude".to_string()],
+            false,
+        );
+        assert!(disabled.mcode_dbs.is_empty());
+    }
+
+    #[test]
+    fn scan_discovers_mcode_extra_sqlite_and_headless_paths() {
+        let home = TempDir::new().unwrap();
+        let default_db = home.path().join(".minimax/v2/sqlite/runtime-state.sqlite");
+        fs::create_dir_all(default_db.parent().unwrap()).unwrap();
+        File::create(&default_db).unwrap();
+
+        let extra_db = home.path().join("custom-minimax/runtime-state.sqlite");
+        fs::create_dir_all(extra_db.parent().unwrap()).unwrap();
+        File::create(&extra_db).unwrap();
+
+        let extra_jsonl = home.path().join("custom-headless/session.jsonl");
+        fs::create_dir_all(extra_jsonl.parent().unwrap()).unwrap();
+        File::create(&extra_jsonl).unwrap();
+
+        let mut settings = ScannerSettings::default();
+        settings.extra_scan_paths.insert(
+            "mcode".to_string(),
+            vec![
+                extra_db.clone(),
+                default_db.clone(),
+                extra_jsonl.parent().unwrap().to_path_buf(),
+            ],
+        );
+
+        let result = scan_all_clients_with_scanner_settings(
+            home.path().to_str().unwrap(),
+            &["mcode".to_string()],
+            false,
+            &settings,
+        );
+        assert_eq!(result.mcode_dbs.len(), 2);
+        assert!(result.mcode_dbs.contains(&default_db));
+        assert!(result.mcode_dbs.contains(&extra_db));
+        assert!(result.get(ClientId::Mcode).contains(&extra_jsonl));
     }
 }

@@ -2179,14 +2179,66 @@ fn parse_all_messages_streaming<S: MessageSink>(
         sessions::cursor::parse_cursor_file,
     );
 
-    parse_cached_lane(
-        &scan_result,
-        &mut source_cache,
-        pricing,
-        &mut all_messages,
-        ClientId::Mcode,
-        sessions::mcode::parse_mcode_file,
-    );
+    let mcode_identity = message_cache::CacheIdentity::for_client(ClientId::Mcode);
+    let mcode_jsonl_outcomes: Vec<CachedParseOutcome> = scan_result
+        .get(ClientId::Mcode)
+        .par_iter()
+        .map(|path| {
+            load_or_parse_source(
+                mcode_identity,
+                path,
+                &source_cache,
+                pricing,
+                sessions::mcode::parse_mcode_file,
+            )
+        })
+        .collect();
+    let mcode_db_outcomes: Vec<(PathBuf, CachedParseOutcome)> = scan_result
+        .mcode_dbs
+        .par_iter()
+        .map(|db_path| {
+            (
+                db_path.clone(),
+                load_or_parse_source_with_fingerprint_and_policy(
+                    mcode_identity,
+                    db_path,
+                    &source_cache,
+                    pricing,
+                    HistoryRetention::LiveFileOnly,
+                    message_cache::SourceFingerprint::check_sqlite_path,
+                    |path, _| {
+                        let scan = sessions::mcode::scan_mcode_sqlite(path);
+                        (scan.messages, scan.complete)
+                    },
+                ),
+            )
+        })
+        .collect();
+    let mut mcode_seen: HashSet<String> = HashSet::new();
+    for outcome in mcode_jsonl_outcomes {
+        all_messages.extend(
+            outcome
+                .messages
+                .into_iter()
+                .filter(|message| should_keep_deduped_message(&mut mcode_seen, message)),
+        );
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        }
+    }
+    for (db_path, outcome) in mcode_db_outcomes {
+        all_messages.extend(
+            outcome
+                .messages
+                .into_iter()
+                .filter(|message| should_keep_deduped_message(&mut mcode_seen, message)),
+        );
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        } else if outcome.invalidate_cache {
+            source_cache.remove(mcode_identity, &db_path);
+        }
+    }
 
     parse_cached_lane(
         &scan_result,
@@ -14393,5 +14445,83 @@ USAGE
             outside_root.agent.as_deref(),
             Some(sessions::codex::CODEX_DEFAULT_AGENT)
         );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_mcode_scans_local_sqlite_and_deduplicates_with_headless_stream() {
+        let cache = tempfile::tempdir().unwrap();
+        let _env = redirect_cache_home(cache.path());
+        let home = tempfile::tempdir().unwrap();
+
+        // 1. Headless stream containing turn-1 (overlaps SQLite)
+        let headless_dir = home.path().join(".config/tokens/headless/mcode");
+        std::fs::create_dir_all(&headless_dir).unwrap();
+        std::fs::write(
+            headless_dir.join("run.jsonl"),
+            concat!(
+                r#"{"type":"message","message":{"turnId":"turn-1","role":"assistant","timestamp":1796888879620,"usage":{"inputTokens":1000,"outputTokens":200,"cacheReadTokens":300,"cacheWriteTokens":0}}}"#,
+                "\n",
+                r#"{"schemaVersion":1,"type":"exec.result","sessionId":"mvs_1","turnId":"turn-1","status":"succeeded","model":{"providerId":"minimax","modelId":"MiniMax-M2.5"},"durationMs":10}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        // 2. Local runtime SQLite containing turn-1 (duplicate) and turn-2 (desktop-only)
+        let db_path = home.path().join(".minimax/v2/sqlite/runtime-state.sqlite");
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE local_runtime_token_usage (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                agent_name TEXT NOT NULL,
+                framework_type TEXT NOT NULL,
+                turn_id TEXT,
+                model TEXT,
+                ts INTEGER NOT NULL,
+                input_tokens INTEGER NOT NULL,
+                output_tokens INTEGER NOT NULL,
+                reasoning_tokens INTEGER NOT NULL,
+                cache_read_tokens INTEGER NOT NULL,
+                cache_write_tokens INTEGER NOT NULL,
+                cost_usd REAL,
+                raw TEXT
+            );
+            "#,
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO local_runtime_token_usage (session_id, agent_name, framework_type, turn_id, model, ts, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost_usd) VALUES ('mvs_1', 'mavis', 'pi-agent', 'turn-1', 'minimax/MiniMax-M2.5', 1796888879620, 1000, 200, 0, 300, 0, 0.0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO local_runtime_token_usage (session_id, agent_name, framework_type, turn_id, model, ts, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost_usd) VALUES ('mvs_2', 'mavis', 'pi-agent', 'turn-2', 'custom_provider:magpie/trae-cn~minimax-m4-max', 1796888900000, 4000, 500, 0, 1000, 0, 0.0)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        // Cold scan and warm cached scan must both return 2 deduplicated messages.
+        for _ in 0..2 {
+            let messages = parse_all_messages_with_pricing(
+                home.path().to_str().unwrap(),
+                &["mcode".to_string()],
+                None,
+            );
+            assert_eq!(messages.len(), 2);
+            let total_input: i64 = messages.iter().map(|m| m.tokens.input).sum();
+            let total_output: i64 = messages.iter().map(|m| m.tokens.output).sum();
+            let total_cache_read: i64 = messages.iter().map(|m| m.tokens.cache_read).sum();
+            assert_eq!(total_input, 5000);
+            assert_eq!(total_output, 700);
+            assert_eq!(total_cache_read, 1300);
+            assert!(messages
+                .iter()
+                .any(|m| m.session_id == "mvs_2" && m.model_id == "minimax-m4-max"));
+        }
     }
 }

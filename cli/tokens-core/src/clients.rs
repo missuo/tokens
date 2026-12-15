@@ -962,11 +962,12 @@ define_clients!(
         parse_local: true,
         submit_default: true
     },
-    // MiniMax Code exposes authoritative per-call usage through
-    // `mcode exec --output-format stream-json`. Tokens captures those
-    // streams under its own headless root instead of scanning MiniMax Code's
-    // shared Desktop/Runtime session store, where the originating surface is
-    // not distinguishable.
+    // MiniMax Code exposes per-call usage in both:
+    // - headless CLI streams captured via `tokens headless mcode`
+    //   (`mcode exec --output-format stream-json` under `headless/mcode/*.jsonl`)
+    // - local desktop/runtime SQLite databases (`~/.minimax/v2/sqlite/runtime-state.sqlite`,
+    //   table `local_runtime_token_usage`), discovered alongside headless streams
+    //   and deduplicated by `(session_id, turn_id, index, tokens)`.
     Mcode = 47 => {
         id: "mcode",
         display: "MiniMax Code",
