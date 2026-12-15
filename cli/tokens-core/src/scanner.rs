@@ -707,6 +707,22 @@ pub fn scan_directory(root: &str, pattern: &str) -> Vec<PathBuf> {
                             .components()
                             .any(|component| component.as_os_str() == "blobs")
                 }
+                // Freehand: `<sessions>/<session-id>/session.json`. Anchoring on
+                // the metadata file keeps the sibling state/trace files out of
+                // the lane. The scanned root may be the sessions tree (normal
+                // case), a single session directory, or Freehand's home whose
+                // `sessions/` child holds the session directories.
+                "freehand-session-json" => {
+                    file_name == "session.json"
+                        && path.parent().is_some_and(|session_dir| {
+                            session_dir == Path::new(root)
+                                || session_dir.parent() == Some(Path::new(root))
+                                || session_dir
+                                    .parent()
+                                    .and_then(Path::file_name)
+                                    .is_some_and(|name| name == "sessions")
+                        })
+                }
                 "wire.jsonl" => file_name == "wire.jsonl",
                 // fx (vercel-labs/fx): one `usage-v2.json` per session
                 // directory under `~/.fx/sessions/<id>/`. WalkDir recursion
@@ -4148,6 +4164,41 @@ mod tests {
                 "20261213T080100Z_sess-b.jsonl",
             ]
         );
+    }
+
+    #[test]
+    fn test_scan_directory_freehand_session_json() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path();
+
+        let session = path.join("20261211-141354-406d54");
+        fs::create_dir_all(session.join(".state")).unwrap();
+        File::create(session.join("session.json")).unwrap();
+        File::create(session.join("config.json")).unwrap();
+        File::create(session.join(".state").join("meta.json")).unwrap();
+
+        // Nested state files must not be picked up as sessions.
+        fs::create_dir_all(path.join("nested").join("session.json")).unwrap();
+        File::create(path.join("nested").join("session.json").join("session.json")).unwrap();
+
+        let files = scan_directory(path.to_str().unwrap(), "freehand-session-json");
+        let names: Vec<String> = files
+            .iter()
+            .map(|file| file.strip_prefix(path).unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["20261211-141354-406d54/session.json"]);
+
+        // Pointing the scan root directly at one session directory also works.
+        let direct = scan_directory(session.to_str().unwrap(), "freehand-session-json");
+        assert_eq!(direct, vec![session.join("session.json")]);
+
+        // A Freehand home passed as the scan root still finds `sessions/<id>`.
+        let home = TempDir::new().unwrap();
+        let nested = home.path().join("sessions").join("nested-session");
+        fs::create_dir_all(&nested).unwrap();
+        File::create(nested.join("session.json")).unwrap();
+        let files = scan_directory(home.path().to_str().unwrap(), "freehand-session-json");
+        assert_eq!(files, vec![nested.join("session.json")]);
     }
 
     #[test]

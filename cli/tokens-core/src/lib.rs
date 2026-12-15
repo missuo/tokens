@@ -2831,6 +2831,33 @@ fn parse_all_messages_streaming<S: MessageSink>(
         sessions::mizar::parse_mizar_file,
     );
 
+    // Freehand (microsoft/FreeHand) session directories
+    // (`~/.freehand/sessions/<id>/session.json`). The parse also reads the
+    // session's `config.json`, `.state/meta.json`, and the sibling per-call
+    // trace under `trace/<id>/`, so the fingerprint watches all of them: a
+    // trace-only append (the usual case after a model call) must invalidate
+    // the cached parse even though `session.json` itself never changes.
+    let freehand_paths = scan_result.get(ClientId::Freehand);
+    let freehand_outcomes: Vec<CachedParseOutcome> = freehand_paths
+        .par_iter()
+        .map(|path| {
+            load_or_parse_source_with_fingerprint(
+                message_cache::CacheIdentity::for_client(ClientId::Freehand),
+                path,
+                &source_cache,
+                pricing,
+                message_cache::SourceFingerprint::check_freehand_path_samples_only,
+                sessions::freehand::parse_freehand_session,
+            )
+        })
+        .collect();
+    for outcome in freehand_outcomes {
+        all_messages.extend(outcome.messages);
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        }
+    }
+
     // LM Studio local-server logs can retain or repeat the same final response
     // across files. Response IDs provide a stable cross-file dedup key, while
     // the parser marks local inference as an authoritative zero-dollar cost so

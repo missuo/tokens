@@ -95,6 +95,7 @@ export const SOURCE_DISPLAY_NAMES: Record<ClientType, string> = {
   artex: "ARTEX",
   kwwk: "kwwk",
   mizar: "Mizar",
+  freehand: "Freehand",
 };
 
 // Client logos, served from this deployment rather than hotlinked.
@@ -178,6 +179,7 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   artex: `${GITHUB_CDN_BASE}/client-generic.svg`,
   kwwk: `${GITHUB_CDN_BASE}/client-kwwk.png`,
   mizar: `${GITHUB_CDN_BASE}/client-mizar.svg`,
+  freehand: `${GITHUB_CDN_BASE}/client-freehand.svg`,
 };
 
 export const SOURCE_COLORS: Record<ClientType, string> = {
@@ -244,12 +246,13 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
   artex: "#126A9B",
   kwwk: "#F5B800",
   mizar: "#3B5CF6",
+  freehand: "#FF8A2A",
 };
 
 /**
  * Every client the CLI scans, in display order.
  *
- * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 61 entries,
+ * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 62 entries,
  * excluding the two filter-only aliases (`synthetic`, `9router`) that have no
  * scan path of their own. Kept as an explicit list rather than derived from
  * SOURCE_DISPLAY_NAMES, which also carries those aliases and legacy keys.
@@ -278,6 +281,7 @@ export const SUPPORTED_CLIENTS: readonly ClientType[] = [
   "dsh",
   "factory-cloud",
   "freebuff",
+  "freehand",
   "fx",
   "gemini",
   "gjc",
