@@ -36,6 +36,7 @@
 
 use super::utils::{
     file_modified_timestamp_ms, for_each_json_line, parse_timestamp_str, read_file_or_none,
+    split_inclusive_usage as tokens_from_usage,
 };
 use super::{CostSource, UnifiedMessage, normalize_workspace_key, workspace_label_from_key};
 use crate::{TokenBreakdown, provider_identity};
@@ -69,29 +70,6 @@ fn nested_int(value: &Value, object: &str, key: &str) -> i64 {
         .and_then(Value::as_i64)
         .unwrap_or(0)
         .max(0)
-}
-
-/// Split Freehand usage (input includes cached/cache-write, reasoning is a
-/// subset of output) into Tokens' disjoint, additive buckets.
-fn tokens_from_usage(
-    input: i64,
-    cached: i64,
-    written: i64,
-    output: i64,
-    reasoning: i64,
-) -> TokenBreakdown {
-    let input = input.max(0);
-    let cached = cached.max(0).min(input);
-    let written = written.max(0).min(input - cached);
-    let output = output.max(0);
-    let reasoning = reasoning.max(0).min(output);
-    TokenBreakdown {
-        input: input - cached - written,
-        output: output - reasoning,
-        cache_read: cached,
-        cache_write: written,
-        reasoning,
-    }
 }
 
 fn tokens_from_usage_json(usage: &Value) -> TokenBreakdown {

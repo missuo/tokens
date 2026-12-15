@@ -66,6 +66,7 @@ pub mod trae;
 pub mod trae_cli;
 pub mod unsloth;
 pub(crate) mod utils;
+pub mod vibe;
 pub mod warp;
 pub mod workbuddy;
 pub mod zcode;

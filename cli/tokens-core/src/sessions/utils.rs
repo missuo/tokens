@@ -12,6 +12,29 @@ use std::path::Path;
 use std::time::SystemTime;
 use tracing::warn;
 
+/// Split usage where input includes cache reads/writes and output includes
+/// reasoning into disjoint buckets, even if a detail exceeds its parent.
+pub(crate) fn split_inclusive_usage(
+    input: i64,
+    cached: i64,
+    written: i64,
+    output: i64,
+    reasoning: i64,
+) -> TokenBreakdown {
+    let input = input.max(0);
+    let cached = cached.max(0).min(input);
+    let written = written.max(0).min(input - cached);
+    let output = output.max(0);
+    let reasoning = reasoning.max(0).min(output);
+    TokenBreakdown {
+        input: input - cached - written,
+        output: output - reasoning,
+        cache_read: cached,
+        cache_write: written,
+        reasoning,
+    }
+}
+
 /// Iterate a reader line by line without letting one undecodable byte discard
 /// the rest of the stream.
 ///

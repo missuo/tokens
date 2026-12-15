@@ -665,6 +665,18 @@ impl SourceFingerprint {
         )
     }
 
+    pub(crate) fn check_vibe_path_samples_only(
+        path: &Path,
+        cached: Option<&Self>,
+    ) -> Option<FingerprintStatus> {
+        Self::check_path_with_related_mode(
+            path,
+            crate::sessions::vibe::vibe_related_paths(path),
+            cached,
+            ContentHashMode::SamplesOnly,
+        )
+    }
+
     /// Stats are append-only JSONL; use bounded samples to avoid hashing a
     /// growing daily log on every warm scan.
     pub(crate) fn check_reasonix_path_samples_only(
@@ -1587,6 +1599,7 @@ fn parser_version(client: ClientId) -> u32 {
         ClientId::Mizar => 1,
         // First version of the Freehand session + call-trace parser.
         ClientId::Freehand => 1,
+        ClientId::Vibe => 1,
         // TRAE CLI rollouts go through the Codex parser before the
         // `trae_cli` relabel and `token_usage_record` fallback, so a Codex
         // parser bump moves this one too.
@@ -5591,6 +5604,35 @@ mod tests {
             Some(FingerprintStatus::Changed(_))
         ));
         assert_eq!(parser_version(ClientId::Fx), 2);
+    }
+
+    #[test]
+    fn vibe_fingerprint_tracks_journal_appends_and_generation_changes() {
+        let dir = TempDir::new().unwrap();
+        let meta = dir.path().join("meta.json");
+        let journal = dir.path().join("journal/1.jsonl");
+        let manifest = dir.path().join("generations/5/manifest.json");
+        std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        std::fs::write(&meta, "{}").unwrap();
+        std::fs::write(&journal, "{}\n").unwrap();
+        let check = SourceFingerprint::check_vibe_path_samples_only;
+        let Some(FingerprintStatus::Changed(base)) = check(&meta, None) else {
+            panic!("missing initial fingerprint");
+        };
+        assert!(matches!(
+            check(&meta, Some(&base)),
+            Some(FingerprintStatus::Unchanged)
+        ));
+        std::fs::write(&journal, "{}\n{}\n").unwrap();
+        let Some(FingerprintStatus::Changed(updated)) = check(&meta, Some(&base)) else {
+            panic!("journal append not detected");
+        };
+        std::fs::write(&manifest, "{}").unwrap();
+        assert!(matches!(
+            check(&meta, Some(&updated)),
+            Some(FingerprintStatus::Changed(_))
+        ));
     }
 
     #[test]

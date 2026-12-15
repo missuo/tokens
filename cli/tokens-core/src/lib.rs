@@ -2858,6 +2858,28 @@ fn parse_all_messages_streaming<S: MessageSink>(
         }
     }
 
+    // Vibe's metadata is stable while journals grow and generations rotate.
+    let vibe_outcomes: Vec<_> = scan_result
+        .get(ClientId::Vibe)
+        .par_iter()
+        .map(|path| {
+            load_or_parse_source_with_fingerprint(
+                message_cache::CacheIdentity::for_client(ClientId::Vibe),
+                path,
+                &source_cache,
+                pricing,
+                message_cache::SourceFingerprint::check_vibe_path_samples_only,
+                sessions::vibe::parse_vibe_session,
+            )
+        })
+        .collect();
+    for outcome in vibe_outcomes {
+        all_messages.extend(outcome.messages);
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        }
+    }
+
     // LM Studio local-server logs can retain or repeat the same final response
     // across files. Response IDs provide a stable cross-file dedup key, while
     // the parser marks local inference as an authoritative zero-dollar cost so

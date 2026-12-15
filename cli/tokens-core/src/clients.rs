@@ -1214,6 +1214,20 @@ define_clients!(
         headless: false,
         parse_local: true,
         submit_default: true
+    },
+    Vibe = 62 => {
+        id: "vibe",
+        display: "Mistral Vibe",
+        logo: Some("https://raw.githubusercontent.com/missuo/tokens/main/.github/assets/client-generic.svg"),
+        root: PathRoot::EnvVar {
+            var: "VIBE_HOME",
+            fallback_relative: ".vibe",
+        },
+        relative: "logs/session/unified",
+        pattern: "vibe-session-meta",
+        headless: false,
+        parse_local: true,
+        submit_default: true
     }
 );
 
@@ -1365,8 +1379,8 @@ mod tests {
     #[test]
     fn test_client_id_count() {
         // 53 upstream clients plus this fork's Craft Agent, Qoder, kwwk,
-        // TRAE CLI, ARTEX, Factory Cloud, Devin Cloud, Mizar, and Freehand.
-        assert_eq!(ClientId::COUNT, 62);
+        // TRAE CLI, ARTEX, Factory Cloud, Devin Cloud, Mizar, Freehand, and Vibe.
+        assert_eq!(ClientId::COUNT, 63);
     }
 
     #[test]

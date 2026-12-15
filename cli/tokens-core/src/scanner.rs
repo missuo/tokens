@@ -462,6 +462,9 @@ pub fn scan_directory(root: &str, pattern: &str) -> Vec<PathBuf> {
     let mut walker = WalkDir::new(root);
     if kwwk_sessions {
         walker = walker.max_depth(3);
+    } else if pattern == "vibe-session-meta" {
+        // Only <session>/meta.json; never descend into the chunk store.
+        walker = walker.max_depth(2);
     }
 
     let mut paths: Vec<PathBuf> = walker
@@ -723,6 +726,7 @@ pub fn scan_directory(root: &str, pattern: &str) -> Vec<PathBuf> {
                                     .is_some_and(|name| name == "sessions")
                         })
                 }
+                "vibe-session-meta" => file_name == "meta.json",
                 "wire.jsonl" => file_name == "wire.jsonl",
                 // fx (vercel-labs/fx): one `usage-v2.json` per session
                 // directory under `~/.fx/sessions/<id>/`. WalkDir recursion

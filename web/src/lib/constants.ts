@@ -96,6 +96,7 @@ export const SOURCE_DISPLAY_NAMES: Record<ClientType, string> = {
   kwwk: "kwwk",
   mizar: "Mizar",
   freehand: "Freehand",
+  vibe: "Mistral Vibe",
 };
 
 // Client logos, served from this deployment rather than hotlinked.
@@ -180,6 +181,7 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   kwwk: `${GITHUB_CDN_BASE}/client-kwwk.png`,
   mizar: `${GITHUB_CDN_BASE}/client-mizar.svg`,
   freehand: `${GITHUB_CDN_BASE}/client-freehand.svg`,
+  vibe: `${GITHUB_CDN_BASE}/client-generic.svg`,
 };
 
 export const SOURCE_COLORS: Record<ClientType, string> = {
@@ -247,12 +249,13 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
   kwwk: "#F5B800",
   mizar: "#3B5CF6",
   freehand: "#FF8A2A",
+  vibe: "#FA520F",
 };
 
 /**
  * Every client the CLI scans, in display order.
  *
- * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 62 entries,
+ * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 63 entries,
  * excluding the two filter-only aliases (`synthetic`, `9router`) that have no
  * scan path of their own. Kept as an explicit list rather than derived from
  * SOURCE_DISPLAY_NAMES, which also carries those aliases and legacy keys.
@@ -316,6 +319,7 @@ export const SUPPORTED_CLIENTS: readonly ClientType[] = [
   "trae",
   "trae-cli",
   "unsloth",
+  "vibe",
   "warp",
   "workbuddy",
   "zcode",
@@ -329,4 +333,3 @@ export const BREW_INSTALL_COMMAND = "brew install owo-network/brew/tokens";
 
 // Derived values
 export const CELL_SIZE = BOX_WIDTH + BOX_MARGIN;
-

@@ -918,6 +918,7 @@ pub enum ClientFilter {
     DevinCloud,
     Mizar,
     Freehand,
+    Vibe,
     Synthetic,
 }
 
@@ -990,6 +991,7 @@ impl ClientFilter {
             Self::DevinCloud => "devin-cloud",
             Self::Mizar => "mizar",
             Self::Freehand => "freehand",
+            Self::Vibe => "vibe",
             Self::Synthetic => "synthetic",
         }
     }
@@ -1065,6 +1067,7 @@ impl ClientFilter {
             Self::DevinCloud => Some(ClientId::DevinCloud),
             Self::Mizar => Some(ClientId::Mizar),
             Self::Freehand => Some(ClientId::Freehand),
+            Self::Vibe => Some(ClientId::Vibe),
             Self::Synthetic => None,
         }
     }
@@ -1136,6 +1139,7 @@ impl ClientFilter {
             ClientId::DevinCloud => Self::DevinCloud,
             ClientId::Mizar => Self::Mizar,
             ClientId::Freehand => Self::Freehand,
+            ClientId::Vibe => Self::Vibe,
         }
     }
 
