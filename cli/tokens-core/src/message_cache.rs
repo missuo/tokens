@@ -648,6 +648,23 @@ impl SourceFingerprint {
         )
     }
 
+    /// Fingerprint for a Freehand session (`session.json`) together with the
+    /// files its parse reads: the session's `config.json` and
+    /// `.state/meta.json`, plus the sibling `trace/<id>/requests.jsonl` and
+    /// `blobs.jsonl`. The trace is append-only and grows per call, so bounded
+    /// samples are enough to notice a new call without hashing the whole file.
+    pub(crate) fn check_freehand_path_samples_only(
+        path: &Path,
+        cached: Option<&Self>,
+    ) -> Option<FingerprintStatus> {
+        Self::check_path_with_related_mode(
+            path,
+            crate::sessions::freehand::freehand_related_paths(path),
+            cached,
+            ContentHashMode::SamplesOnly,
+        )
+    }
+
     /// Stats are append-only JSONL; use bounded samples to avoid hashing a
     /// growing daily log on every warm scan.
     pub(crate) fn check_reasonix_path_samples_only(
@@ -1568,6 +1585,8 @@ fn parser_version(client: ClientId) -> u32 {
         ClientId::LmStudio => 1,
         ClientId::Hindsight => 1,
         ClientId::Mizar => 1,
+        // First version of the Freehand session + call-trace parser.
+        ClientId::Freehand => 1,
         // TRAE CLI rollouts go through the Codex parser before the
         // `trae_cli` relabel and `token_usage_record` fallback, so a Codex
         // parser bump moves this one too.
@@ -5572,6 +5591,85 @@ mod tests {
             Some(FingerprintStatus::Changed(_))
         ));
         assert_eq!(parser_version(ClientId::Fx), 2);
+    }
+
+    #[test]
+    fn test_freehand_fingerprint_tracks_trace_and_sidecars() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path();
+        let session_dir = home.join("sessions").join("sess-1");
+        std::fs::create_dir_all(session_dir.join(".state")).unwrap();
+        let session_json = session_dir.join("session.json");
+        std::fs::write(
+            &session_json,
+            br#"{"id":"sess-1","cwd":"/repo","created":"2026-12-11T14:13:54+0900"}"#,
+        )
+        .unwrap();
+
+        // A session with no trace/config/meta yet records their absence, so a
+        // later creation invalidates the cached parse.
+        let base = SourceFingerprint::from_path_with_related_mode(
+            &session_json,
+            crate::sessions::freehand::freehand_related_paths(&session_json),
+            ContentHashMode::SamplesOnly,
+        )
+        .unwrap();
+        assert_eq!(base.related_files.len(), 4);
+        assert!(base.related_files.iter().all(|related| !related.exists));
+        assert!(matches!(
+            SourceFingerprint::check_freehand_path_samples_only(&session_json, Some(&base)),
+            Some(FingerprintStatus::Unchanged)
+        ));
+
+        // A trace-only append (the usual case after a model call) must
+        // invalidate even though session.json itself never changes.
+        let trace_dir = home.join("trace").join("sess-1");
+        std::fs::create_dir_all(&trace_dir).unwrap();
+        let requests = trace_dir.join("requests.jsonl");
+        std::fs::write(
+            &requests,
+            br#"{"n":1,"kind":"request","ts":1796966035.0,"frame":"a"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            SourceFingerprint::check_freehand_path_samples_only(&session_json, Some(&base)),
+            Some(FingerprintStatus::Changed(_))
+        ));
+        let with_trace = SourceFingerprint::from_path_with_related_mode(
+            &session_json,
+            crate::sessions::freehand::freehand_related_paths(&session_json),
+            ContentHashMode::SamplesOnly,
+        )
+        .unwrap();
+
+        std::fs::write(
+            &requests,
+            br#"{"n":1,"kind":"request","ts":1796966035.0,"frame":"a"}
+{"n":1,"kind":"response","ts":1796966036.0,"ok":true,"usage":{"input_tokens":10,"output_tokens":5}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            SourceFingerprint::check_freehand_path_samples_only(&session_json, Some(&with_trace)),
+            Some(FingerprintStatus::Changed(_))
+        ));
+
+        std::fs::write(
+            session_dir.join(".state").join("meta.json"),
+            br#"{"t0":1796966000.0,"model_calls":1}"#,
+        )
+        .unwrap();
+        let with_meta = SourceFingerprint::from_path_with_related_mode(
+            &session_json,
+            crate::sessions::freehand::freehand_related_paths(&session_json),
+            ContentHashMode::SamplesOnly,
+        )
+        .unwrap();
+        assert_ne!(with_meta, with_trace);
+        assert!(matches!(
+            SourceFingerprint::check_freehand_path_samples_only(&session_json, Some(&with_meta)),
+            Some(FingerprintStatus::Unchanged)
+        ));
+        assert_eq!(parser_version(ClientId::Freehand), 1);
     }
 
     #[test]

@@ -139,6 +139,7 @@ written sessions, it is counted.
 | <img src=".github/assets/client-paseo.svg" width="16" height="16" alt="" /> Paseo | <img src=".github/assets/client-generic.svg" width="16" height="16" alt="" /> Qoder | <img src=".github/assets/client-trae.png" width="16" height="16" alt="" /> Trae | <img src=".github/assets/client-kwwk.png" width="16" height="16" alt="" /> kwwk |
 | <img src=".github/assets/client-warp.png" width="16" height="16" alt="" /> Warp | <img src=".github/assets/client-workbuddy.png" width="16" height="16" alt="" /> WorkBuddy | <img src=".github/assets/client-zcode.png" width="16" height="16" alt="" /> ZCode | <img src=".github/assets/client-zed.webp" width="16" height="16" alt="" /> Zed Agent |
 | <img src=".github/assets/client-trae.png" width="16" height="16" alt="" /> TRAE CLI | <img src=".github/assets/client-cindy.png" width="16" height="16" alt="" /> Cindy | <img src=".github/assets/client-generic.svg" width="16" height="16" alt="" /> Gajae Code | <img src=".github/assets/client-mizar.svg" width="16" height="16" alt="" /> Mizar |
+| <img src=".github/assets/client-freehand.svg" width="16" height="16" alt="" /> Freehand | | | |
 
 <details>
 <summary>Where each one stores its data</summary>
@@ -179,6 +180,7 @@ written sessions, it is counted.
 | [Synthetic](https://synthetic.new/) | Re-attributed via `hf:` model prefix or `synthetic` provider |
 | [Fx](https://github.com/vercel-labs/fx) | `~/.fx/sessions/<sessionId>/usage-v2.json` (per-session aggregates) |
 | [Mizar](https://github.com/Mieluoxxx/Mizar) | `~/.mizar/sessions/<encoded-cwd>/<timestamp>_<sessionId>.jsonl` (override with `MIZAR_SESSIONS_DIR` or `MIZAR_HOME`) |
+| [Freehand](https://github.com/microsoft/FreeHand) | `~/.freehand/sessions/<sessionId>/` with per-call usage in `~/.freehand/trace/<sessionId>/` (override with `FREEHAND_HOME`) |
 
 </details>
 

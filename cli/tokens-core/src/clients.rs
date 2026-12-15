@@ -1196,6 +1196,24 @@ define_clients!(
         headless: false,
         parse_local: true,
         submit_default: true
+    },
+    // Freehand (microsoft/FreeHand) stores one directory per session under
+    // `${FREEHAND_HOME:-~/.freehand}/sessions/<session-id>/` (`session.json`,
+    // `config.json`, `.state/meta.json`) and per-call usage traces under the
+    // sibling `trace/<session-id>/`. See `sessions::freehand`.
+    Freehand = 61 => {
+        id: "freehand",
+        display: "Freehand",
+        logo: Some("https://raw.githubusercontent.com/missuo/tokens/main/.github/assets/client-freehand.svg"),
+        root: PathRoot::EnvVar {
+            var: "FREEHAND_HOME",
+            fallback_relative: ".freehand",
+        },
+        relative: "sessions",
+        pattern: "freehand-session-json",
+        headless: false,
+        parse_local: true,
+        submit_default: true
     }
 );
 
@@ -1347,8 +1365,8 @@ mod tests {
     #[test]
     fn test_client_id_count() {
         // 53 upstream clients plus this fork's Craft Agent, Qoder, kwwk,
-        // TRAE CLI, ARTEX, Factory Cloud, Devin Cloud, and Mizar.
-        assert_eq!(ClientId::COUNT, 61);
+        // TRAE CLI, ARTEX, Factory Cloud, Devin Cloud, Mizar, and Freehand.
+        assert_eq!(ClientId::COUNT, 62);
     }
 
     #[test]
@@ -1372,6 +1390,30 @@ mod tests {
         assert_eq!(
             client.data().resolve_path("/tmp/home"),
             native_join(std::path::Path::new("/custom/mizar"), "sessions")
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn test_freehand_client_registered_and_honors_freehand_home() {
+        let mut env = EnvGuard::capture(&["FREEHAND_HOME"]);
+        env.remove("FREEHAND_HOME");
+
+        let client = ClientId::from_str("freehand").expect("freehand client should be registered");
+        assert_eq!(client.display_name(), "Freehand");
+        assert_eq!(client.data().pattern, "freehand-session-json");
+        assert!(client.data().parse_local);
+        assert!(client.data().submit_default);
+        assert!(!client.data().headless);
+        assert_eq!(
+            client.data().resolve_path("/tmp/home"),
+            native_join(std::path::Path::new("/tmp/home"), ".freehand/sessions")
+        );
+
+        env.set("FREEHAND_HOME", "/custom/freehand");
+        assert_eq!(
+            client.data().resolve_path("/tmp/home"),
+            native_join(std::path::Path::new("/custom/freehand"), "sessions")
         );
     }
 

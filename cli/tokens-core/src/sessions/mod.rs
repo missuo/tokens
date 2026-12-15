@@ -27,6 +27,7 @@ pub mod droid;
 pub mod dsh;
 pub mod factory_cloud;
 pub mod freebuff;
+pub mod freehand;
 pub mod fx;
 pub mod gemini;
 pub mod gjc;
