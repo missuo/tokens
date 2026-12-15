@@ -154,6 +154,11 @@ enum Commands {
         #[command(subcommand)]
         subcommand: commands::autosubmit::AutosubmitSubcommand,
     },
+    #[command(about = "Manage automatic CLI updates (off by default)")]
+    Autoupdate {
+        #[command(subcommand)]
+        subcommand: commands::autoupdate::Action,
+    },
     #[command(about = "Capture subprocess output for token usage tracking")]
     Headless {
         #[arg(help = "Source CLI ('codex' or 'mcode')")]
@@ -804,13 +809,18 @@ fn main() -> Result<()> {
                 SubmitMode::Interactive,
                 replacement,
                 None,
-            )
+            )?;
+            if !dry_run {
+                commands::autoupdate::after_submit();
+            }
+            Ok(())
         }
         Some(Commands::Serve { clients, interval }) => {
             let clients = build_client_filter_with_defaults(clients, &[]);
             run_serve(interval, clients)
         }
         Some(Commands::Autosubmit { subcommand }) => run_autosubmit_command(subcommand),
+        Some(Commands::Autoupdate { subcommand }) => commands::autoupdate::run(subcommand),
         Some(Commands::Headless {
             source,
             args,
@@ -2746,6 +2756,8 @@ fn run_serve(interval_min: Option<u64>, clients: Option<Vec<String>>) -> Result<
     }
 
     let jitter = serve_startup_jitter(interval);
+    // On Linux current_exe() gains a " (deleted)" suffix after replacement.
+    let executable = commands::autoupdate::launch_path(std::env::current_exe()?);
     println!(
         "{}",
         tr!(
@@ -2755,7 +2767,14 @@ fn run_serve(interval_min: Option<u64>, clients: Option<Vec<String>>) -> Result<
         )
     );
 
+    // A re-exec after a completed submission must not submit twice.
+    #[cfg(unix)]
+    if std::env::var("TOKENS_SERVE_RESUME_PID").ok() == Some(std::process::id().to_string()) {
+        std::thread::sleep(interval + jitter);
+    }
     loop {
+        #[cfg(unix)]
+        commands::autoupdate::reload_if_updated(&executable, false);
         let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
         // Each submission runs in a short-lived child process rather than
         // in-process. A full scan parses every session into memory, and the
@@ -2764,7 +2783,7 @@ fn run_serve(interval_min: Option<u64>, clients: Option<Vec<String>>) -> Result<
         // the worst cycle's peak and creep up with heap fragmentation. Letting a
         // child do the work and exit hands all of that memory back every cycle,
         // keeping the resident daemon tiny regardless of how many sessions exist.
-        match run_submit_subprocess(clients.as_deref()) {
+        match run_submit_subprocess(&executable, clients.as_deref()) {
             Ok(true) => println!(
                 "{}",
                 tr!("cli.serve.submitComplete", mark = "•".green(), ts = ts)
@@ -2786,6 +2805,8 @@ fn run_serve(interval_min: Option<u64>, clients: Option<Vec<String>>) -> Result<
                 )
             ),
         }
+        #[cfg(unix)]
+        commands::autoupdate::reload_if_updated(&executable, true);
         std::thread::sleep(interval + jitter);
     }
 }
@@ -2840,6 +2861,7 @@ fn run_autosubmit_command(subcommand: commands::autosubmit::AutosubmitSubcommand
             ) {
                 Ok(()) => {
                     commands::autosubmit::record_run_success(started_at_ms)?;
+                    commands::autoupdate::after_submit();
                     Ok(())
                 }
                 Err(err) => {
@@ -2988,8 +3010,7 @@ fn run_cloud_submit(
 /// long-lived `serve` daemon's memory flat: the child holds the entire
 /// parsed-session working set, then exits and releases every page back to the
 /// OS. The client filter is forwarded verbatim as canonical `--client` ids.
-fn run_submit_subprocess(clients: Option<&[String]>) -> Result<bool> {
-    let exe = std::env::current_exe()?;
+fn run_submit_subprocess(exe: &Path, clients: Option<&[String]>) -> Result<bool> {
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("submit");
     if let Some(clients) = clients {

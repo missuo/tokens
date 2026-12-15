@@ -1,4 +1,5 @@
 pub mod autosubmit;
+pub mod autoupdate;
 pub mod codex_activity;
 pub mod import;
 pub mod mcp_names;

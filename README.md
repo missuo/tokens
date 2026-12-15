@@ -418,6 +418,36 @@ The task runs `tokensw.exe`, a windowless launcher installed next to
 
 ### Updating the CLI
 
+**Automatic updates are off by default.** To opt in, run `tokens autoupdate enable`
+in an interactive terminal, read the warning, and type exactly `YES`. Press
+Enter to cancel. Piped input and command-line flags cannot confirm consent.
+Check with `tokens autoupdate status` or stop future updates with
+`tokens autoupdate disable`. Disabling does not roll back an installed update.
+
+Tokens is an open-source project. We review each contributor's code as
+carefully as we can to keep malicious code out of releases. **Review and
+integrity checks cannot guarantee that an update is safe.** A compromised
+release or dependency could run with your permissions, read or upload private
+files, coding sessions and credentials, or modify or delete your data. If you
+prefer to review each release yourself, leave this off and update manually.
+
+Once enabled, successful `tokens submit` runs (including `serve` and
+`autosubmit`) check [GitHub Releases](https://github.com/missuo/tokens/releases)
+at most once every 24 hours. Dry runs do not check. New stable releases install
+without another prompt. **New code can run immediately**: Tokens runs the
+installed CLI with `--version` to verify the upgrade. Standalone Linux and
+macOS binaries use GitHub's SHA-256 digest. Homebrew and supported global npm
+installations use their package manager. No separate background job is added.
+
+On macOS and Linux, a running `tokens serve` reloads in place after its
+submission finishes, or before its next submission if another command updated
+the CLI while it slept. This works under Homebrew, systemd and manual launches.
+It preserves the process ID and arguments, never starts stopped services and
+does not require `sudo` or `brew services restart`. Windows scheduled tasks
+use the new CLI on their next run.
+
+#### Manual updates
+
 - **macOS (Homebrew):**
 
   ```sh

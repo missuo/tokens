@@ -37,6 +37,9 @@ hostname = "0.4"
 uuid = { version = "1.0", features = ["v4"] }
 rpassword = "7.0"
 sha2 = { workspace = true }
+tempfile = "3.0"
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 
 # Trae iCubeAuthInfo decryption (Electron globalStorage)
 aes = { workspace = true }
@@ -55,5 +58,4 @@ reqwest = { workspace = true, features = ["native-tls"] }
 reqwest = { workspace = true, features = ["native-tls-vendored"] }
 
 [dev-dependencies]
-tempfile = "3.0"
 serial_test = "3.0"
