@@ -97,6 +97,7 @@ export const SOURCE_DISPLAY_NAMES: Record<ClientType, string> = {
   mizar: "Mizar",
   freehand: "Freehand",
   vibe: "Mistral Vibe",
+  "new-api": "New API",
 };
 
 // Client logos, served from this deployment rather than hotlinked.
@@ -177,11 +178,13 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   // No Qoder brand asset is committed yet; the generic mark keeps the row
   // identifiable without borrowing another product's logo.
   qoder: `${GITHUB_CDN_BASE}/client-generic.svg`,
-  artex: `${GITHUB_CDN_BASE}/client-generic.svg`,
+  // Official app icon, copied unchanged from BaaRai/ARTEX web/src/app/icon.png.
+  artex: `${GITHUB_CDN_BASE}/client-artex.png`,
   kwwk: `${GITHUB_CDN_BASE}/client-kwwk.png`,
   mizar: `${GITHUB_CDN_BASE}/client-mizar.svg`,
   freehand: `${GITHUB_CDN_BASE}/client-freehand.svg`,
   vibe: `${GITHUB_CDN_BASE}/client-generic.svg`,
+  "new-api": `${GITHUB_CDN_BASE}/client-generic.svg`,
 };
 
 export const SOURCE_COLORS: Record<ClientType, string> = {
@@ -250,12 +253,13 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
   mizar: "#3B5CF6",
   freehand: "#FF8A2A",
   vibe: "#FA520F",
+  "new-api": "#0E7490",
 };
 
 /**
  * Every client the CLI scans, in display order.
  *
- * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 63 entries,
+ * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 64 entries,
  * excluding the two filter-only aliases (`synthetic`, `9router`) that have no
  * scan path of their own. Kept as an explicit list rather than derived from
  * SOURCE_DISPLAY_NAMES, which also carries those aliases and legacy keys.
@@ -305,6 +309,7 @@ export const SUPPORTED_CLIENTS: readonly ClientType[] = [
   "micode",
   "mizar",
   "mux",
+  "new-api",
   "omp",
   "openclaw",
   "opencode",

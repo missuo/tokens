@@ -1789,8 +1789,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
     let mut claude_session_ids: HashSet<String> = HashSet::new();
     let mut claude_turn_timestamps: HashMap<ClaudeAgentTurnKey, Vec<i64>> = HashMap::new();
     if include_claude {
-        let claude_messages =
-            parse_claude_lane(&scan_result, home_dir, &mut source_cache, pricing);
+        let claude_messages = parse_claude_lane(&scan_result, home_dir, &mut source_cache, pricing);
         index_claude_messages_for_opencode_dedup(
             &claude_messages,
             &mut claude_session_ids,
@@ -3593,6 +3592,12 @@ fn parse_all_messages_streaming<S: MessageSink>(
         let mut artex_messages = sessions::artex::scan(use_env_roots);
         apply_pricing_to_messages(&mut artex_messages, pricing);
         all_messages.extend(artex_messages);
+    }
+
+    if include_all || flush_context.requested.contains(ClientId::NewApi.as_str()) {
+        let mut new_api_messages = sessions::new_api::scan(use_env_roots);
+        apply_pricing_to_messages(&mut new_api_messages, pricing);
+        all_messages.extend(new_api_messages);
     }
 
     if include_synthetic {
@@ -11918,6 +11923,71 @@ USAGE
         };
         assert_eq!(priced.tokens.total(), 120);
         assert_eq!(priced.tokens.cache_read, 60);
+        assert_eq!(priced.cost_source, sessions::CostSource::Estimated);
+        assert!((priced.cost - 0.0092).abs() < 1e-12);
+        assert_eq!(unpriced.tokens.total(), 120);
+        assert_eq!(unpriced.cost_source, sessions::CostSource::Unknown);
+        assert_eq!(unpriced.cost, 0.0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn new_api_scan_estimates_cost_for_priced_models_without_changing_token_counts() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let config_path = home.path().join("config.json");
+        std::fs::write(
+            &config_path,
+            r#"{"database":{"host":"127.0.0.1","port":5432,"user":"newapi","dbname":"newapi"}}"#,
+        )
+        .unwrap();
+        let psql_dir = home.path().join("pgsql/bin");
+        std::fs::create_dir_all(&psql_dir).unwrap();
+        let psql = psql_dir.join("psql");
+        std::fs::write(
+            &psql,
+            r#"#!/bin/sh
+cat <<'USAGE'
+{"id":1,"created_at":1796578200,"model_name":"deepseek-v4.1-flash","prompt_tokens":100,"completion_tokens":20,"token_name":null,"other":"{\"cache_tokens\":60}"}
+{"id":2,"created_at":1796578200,"model_name":"unpriced-new-api-fixture","prompt_tokens":100,"completion_tokens":20,"token_name":null,"other":"{\"cache_tokens\":60}"}
+USAGE
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(psql, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut env = paths::test_env::EnvGuard::capture(&["TOKENS_NEW_API_CONFIG"]);
+        env.set("TOKENS_NEW_API_CONFIG", config_path);
+
+        let pricing = pricing::PricingService::new(
+            HashMap::from([(
+                "deepseek/deepseek-v4.1-flash".into(),
+                pricing::ModelPricing {
+                    input_cost_per_token: Some(0.0001),
+                    output_cost_per_token: Some(0.0002),
+                    cache_read_input_token_cost: Some(0.00002),
+                    ..Default::default()
+                },
+            )]),
+            HashMap::new(),
+        );
+        let messages = parse_all_messages_with_pricing_with_cache_policy(
+            home.path().to_str().unwrap(),
+            &["new-api".to_string()],
+            Some(&pricing),
+            true,
+            &scanner::ScannerSettings::default(),
+            SourceCachePolicy::InMemory,
+        );
+
+        let [priced, unpriced] = messages.as_slice() else {
+            panic!("expected the priced and unpriced ledger rows");
+        };
+        assert_eq!(priced.client, "new-api");
+        assert_eq!(priced.tokens.input, 40);
+        assert_eq!(priced.tokens.cache_read, 60);
+        assert_eq!(priced.tokens.total(), 120);
         assert_eq!(priced.cost_source, sessions::CostSource::Estimated);
         assert!((priced.cost - 0.0092).abs() < 1e-12);
         assert_eq!(unpriced.tokens.total(), 120);

@@ -1,0 +1,9 @@
+License for client-artex.png, copied unchanged from:
+https://github.com/BaaRai/ARTEX/blob/main/web/src/app/icon.png
+https://raw.githubusercontent.com/BaaRai/ARTEX/main/web/src/app/icon.png
+
+That file is the ARTEX web app icon from the BaaRai/ARTEX project, which
+is licensed under the GNU Affero General Public License v3.0. This copy
+is verbatim. The full license text is at
+https://github.com/BaaRai/ARTEX/blob/main/LICENSE
+and https://www.gnu.org/licenses/agpl-3.0.txt.

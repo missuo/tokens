@@ -2431,6 +2431,7 @@ fn scan_all_clients_with_env_strategy_inner(
                 | ClientId::Grok
                 | ClientId::PrimeAgent
                 | ClientId::Artex
+                | ClientId::NewApi
                 | ClientId::Mizar
         ) {
             continue;
@@ -2488,8 +2489,8 @@ fn scan_all_clients_with_env_strategy_inner(
     }
 
     for (client_id, path) in extra_scan_paths_for(scanner_settings, &enabled_with_lookups) {
-        if client_id == ClientId::Artex {
-            continue; // ARTEX scans its PostgreSQL usage ledger.
+        if matches!(client_id, ClientId::Artex | ClientId::NewApi) {
+            continue; // These clients scan a PostgreSQL usage ledger, not files.
         }
         warn_if_escapes_home(Path::new(home_dir), client_id, &path);
         if client_id == ClientId::DevinCli {
