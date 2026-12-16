@@ -178,7 +178,8 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   // No Qoder brand asset is committed yet; the generic mark keeps the row
   // identifiable without borrowing another product's logo.
   qoder: `${GITHUB_CDN_BASE}/client-generic.svg`,
-  artex: `${GITHUB_CDN_BASE}/client-generic.svg`,
+  // Official app icon, copied unchanged from BaaRai/ARTEX web/src/app/icon.png.
+  artex: `${GITHUB_CDN_BASE}/client-artex.png`,
   kwwk: `${GITHUB_CDN_BASE}/client-kwwk.png`,
   mizar: `${GITHUB_CDN_BASE}/client-mizar.svg`,
   freehand: `${GITHUB_CDN_BASE}/client-freehand.svg`,

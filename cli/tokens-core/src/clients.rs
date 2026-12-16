@@ -1140,7 +1140,7 @@ define_clients!(
     Artex = 57 => {
         id: "artex",
         display: "ARTEX",
-        logo: None,
+        logo: Some("https://raw.githubusercontent.com/missuo/tokens/main/.github/assets/client-artex.png"),
         root: PathRoot::Config,
         relative: "artex",
         pattern: "",
