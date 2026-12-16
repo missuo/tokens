@@ -74,6 +74,10 @@ test("accepts ARTEX as a distinct client", () => {
   expect(validateSubmission(submissionAt("artex", 1)).valid).toBe(true);
 });
 
+test("accepts New API as a distinct client", () => {
+  expect(validateSubmission(submissionAt("new-api", 1)).valid).toBe(true);
+});
+
 test("accepts Devin Cloud as a client", () => {
   expect(validateSubmission(submissionAt("devin-cloud", 1)).valid).toBe(true);
 });

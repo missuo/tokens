@@ -1228,6 +1228,22 @@ define_clients!(
         headless: false,
         parse_local: true,
         submit_default: true
+    },
+    // New API (QuantumNous/new-api, formerly calciumion/new-api) bills each
+    // gateway request into PostgreSQL `logs`. There is no local transcript.
+    // `TOKENS_NEW_API_CONFIG` opts in to a read-only psql scan. Submission stays
+    // off by default because the same request may already be counted from the
+    // client that sent it.
+    NewApi = 63 => {
+        id: "new-api",
+        display: "New API",
+        logo: None,
+        root: PathRoot::Config,
+        relative: "new-api",
+        pattern: "",
+        headless: false,
+        parse_local: true,
+        submit_default: false
     }
 );
 
@@ -1379,8 +1395,9 @@ mod tests {
     #[test]
     fn test_client_id_count() {
         // 53 upstream clients plus this fork's Craft Agent, Qoder, kwwk,
-        // TRAE CLI, ARTEX, Factory Cloud, Devin Cloud, Mizar, Freehand, and Vibe.
-        assert_eq!(ClientId::COUNT, 63);
+        // TRAE CLI, ARTEX, Factory Cloud, Devin Cloud, Mizar, Freehand, Vibe,
+        // and New API.
+        assert_eq!(ClientId::COUNT, 64);
     }
 
     #[test]
@@ -1435,6 +1452,15 @@ mod tests {
     fn test_artex_client_registered_as_opt_in_source() {
         let client = ClientId::from_str("artex").expect("artex client should be registered");
         assert_eq!(client.display_name(), "ARTEX");
+        assert!(client.data().parse_local);
+        assert!(!client.data().submit_default);
+        assert!(!client.data().headless);
+    }
+
+    #[test]
+    fn test_new_api_client_registered_as_opt_in_source() {
+        let client = ClientId::from_str("new-api").expect("new-api client should be registered");
+        assert_eq!(client.display_name(), "New API");
         assert!(client.data().parse_local);
         assert!(!client.data().submit_default);
         assert!(!client.data().headless);
