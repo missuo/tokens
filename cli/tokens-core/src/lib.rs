@@ -2215,17 +2215,8 @@ fn parse_all_messages_streaming<S: MessageSink>(
         })
         .collect();
     let mut mcode_seen: HashSet<String> = HashSet::new();
-    for outcome in mcode_jsonl_outcomes {
-        all_messages.extend(
-            outcome
-                .messages
-                .into_iter()
-                .filter(|message| should_keep_deduped_message(&mut mcode_seen, message)),
-        );
-        if let Some(entry) = outcome.cache_entry {
-            source_cache.insert(entry);
-        }
-    }
+    // First match wins. Only the runtime row carries reported cost, reasoning
+    // tokens and workspace metadata for calls also captured by headless.
     for (db_path, outcome) in mcode_db_outcomes {
         all_messages.extend(
             outcome
@@ -2237,6 +2228,17 @@ fn parse_all_messages_streaming<S: MessageSink>(
             source_cache.insert(entry);
         } else if outcome.invalidate_cache {
             source_cache.remove(mcode_identity, &db_path);
+        }
+    }
+    for outcome in mcode_jsonl_outcomes {
+        all_messages.extend(
+            outcome
+                .messages
+                .into_iter()
+                .filter(|message| should_keep_deduped_message(&mut mcode_seen, message)),
+        );
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
         }
     }
 
@@ -14494,7 +14496,7 @@ USAGE
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO local_runtime_token_usage (session_id, agent_name, framework_type, turn_id, model, ts, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost_usd) VALUES ('mvs_1', 'mavis', 'pi-agent', 'turn-1', 'minimax/MiniMax-M2.5', 1796888879620, 1000, 200, 0, 300, 0, 0.0)",
+            "INSERT INTO local_runtime_token_usage (session_id, agent_name, framework_type, turn_id, model, ts, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost_usd) VALUES ('mvs_1', 'mavis', 'pi-agent', 'turn-1', 'minimax/MiniMax-M2.5', 1796888879620, 1000, 200, 17, 300, 0, 0.12)",
             [],
         )
         .unwrap();
@@ -14519,6 +14521,10 @@ USAGE
             assert_eq!(total_input, 5000);
             assert_eq!(total_output, 700);
             assert_eq!(total_cache_read, 1300);
+            let shared = messages.iter().find(|m| m.session_id == "mvs_1").unwrap();
+            assert_eq!(shared.tokens.reasoning, 17);
+            assert_eq!(shared.cost_source, sessions::CostSource::ProviderReported);
+            assert_eq!(shared.cost, 0.12);
             assert!(messages
                 .iter()
                 .any(|m| m.session_id == "mvs_2" && m.model_id == "minimax-m4-max"));
