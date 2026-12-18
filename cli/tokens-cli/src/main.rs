@@ -943,6 +943,7 @@ pub enum ClientFilter {
     Mizar,
     Freehand,
     Vibe,
+    Raven,
     Synthetic,
 }
 
@@ -1016,6 +1017,7 @@ impl ClientFilter {
             Self::Mizar => "mizar",
             Self::Freehand => "freehand",
             Self::Vibe => "vibe",
+            Self::Raven => "raven",
             Self::Synthetic => "synthetic",
         }
     }
@@ -1092,6 +1094,7 @@ impl ClientFilter {
             Self::Mizar => Some(ClientId::Mizar),
             Self::Freehand => Some(ClientId::Freehand),
             Self::Vibe => Some(ClientId::Vibe),
+            Self::Raven => Some(ClientId::Raven),
             Self::Synthetic => None,
         }
     }
@@ -1164,6 +1167,7 @@ impl ClientFilter {
             ClientId::Mizar => Self::Mizar,
             ClientId::Freehand => Self::Freehand,
             ClientId::Vibe => Self::Vibe,
+            ClientId::Raven => Self::Raven,
         }
     }
 

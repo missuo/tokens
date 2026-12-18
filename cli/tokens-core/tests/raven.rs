@@ -1,13 +1,23 @@
+mod common;
+
 use std::fs;
 
 use tempfile::tempdir;
-use tokens_core::sessions::{raven::parse_raven_file, CostSource};
+use tokens_core::{
+    parse_local_unified_messages_with_pricing_uncached,
+    scanner::{scan_all_clients_with_env_strategy, ScannerSettings},
+    sessions::{raven::parse_raven_file, CostSource},
+    ClientId, LocalParseOptions,
+};
 
 #[test]
-fn parses_raven_telemetry_and_splits_reasoning_from_output() {
-    let dir = tempdir().unwrap();
+fn scans_raven_telemetry_and_splits_reasoning_from_output() {
+    let home = tempdir().unwrap();
+    let raven = home.path().join(".raven");
+    let telemetry = raven.join("telemetry");
+    fs::create_dir_all(&telemetry).unwrap();
     let row = r#"{"ts":"2026-11-23T23:59:59.999+00:00","schema_version":2,"model":"gpt-5","input_tokens":60,"output_tokens":40,"cache_read_tokens":30,"cache_write_tokens":10,"reasoning_tokens":10,"cost_usd":0,"session_key":"child","root_session_key":"parent"}"#;
-    let log = dir.path().join("usage-2026-11-24.jsonl");
+    let log = telemetry.join("usage-2026-11-24.jsonl");
     fs::write(
         &log,
         format!(
@@ -18,6 +28,12 @@ fn parses_raven_telemetry_and_splits_reasoning_from_output() {
         ),
     )
     .unwrap();
+    fs::write(raven.join("session.jsonl"), row).unwrap();
+    fs::write(telemetry.join("usage-2026-11-24-copy.jsonl"), row).unwrap();
+
+    let scan =
+        scan_all_clients_with_env_strategy(home.path().to_str().unwrap(), &["raven".into()], false);
+    assert_eq!(scan.get(ClientId::Raven), std::slice::from_ref(&log));
 
     let messages = parse_raven_file(&log);
     assert_eq!(messages.len(), 2, "identical calls are still separate rows");
@@ -111,4 +127,42 @@ fn counts_rows_written_before_schema_version() {
     assert_eq!(call.tokens.total(), 1200);
     assert_eq!(call.cost, 0.0);
     assert_eq!(call.cost_source, CostSource::Unknown);
+}
+
+#[tokio::test]
+async fn raven_local_pipeline_discovers_and_parses_telemetry() {
+    let home = common::temp_home();
+    let telemetry = home.path().join(".raven/telemetry");
+    fs::create_dir_all(&telemetry).unwrap();
+    fs::write(
+        telemetry.join("usage-2026-11-23.jsonl"),
+        r#"{"ts":"2026-11-23T12:00:00Z","schema_version":2,"model":"gpt-5","input_tokens":60,"output_tokens":40,"cache_read_tokens":30,"cache_write_tokens":10,"reasoning_tokens":10,"cost_usd":0,"session_key":"fixture"}"#,
+    )
+    .unwrap();
+
+    assert!(ClientId::Raven.submit_default());
+    let options = LocalParseOptions {
+        home_dir: Some(home.path().to_string_lossy().into_owned()),
+        use_env_roots: false,
+        clients: Some(vec!["raven".to_string()]),
+        since: None,
+        until: None,
+        year: None,
+        scanner_settings: ScannerSettings::default(),
+    };
+    let messages = parse_local_unified_messages_with_pricing_uncached(options, None)
+        .await
+        .unwrap();
+    assert_eq!(messages.len(), 1);
+    let call = &messages[0];
+    assert_eq!(call.client, "raven");
+    assert_eq!(call.model_id, "gpt-5");
+    assert_eq!(call.provider_id, "openai");
+    assert_eq!(call.tokens.input, 60);
+    assert_eq!(call.tokens.output, 30);
+    assert_eq!(call.tokens.reasoning, 10);
+    assert_eq!(call.tokens.cache_read, 30);
+    assert_eq!(call.tokens.cache_write, 10);
+    assert_eq!(call.cost, 0.0);
+    assert_eq!(call.cost_source, CostSource::ProviderReported);
 }
