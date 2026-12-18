@@ -97,6 +97,7 @@ export const SOURCE_DISPLAY_NAMES: Record<ClientType, string> = {
   mizar: "Mizar",
   freehand: "Freehand",
   vibe: "Mistral Vibe",
+  raven: "Raven",
 };
 
 // Client logos, served from this deployment rather than hotlinked.
@@ -182,6 +183,7 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   mizar: `${GITHUB_CDN_BASE}/client-mizar.svg`,
   freehand: `${GITHUB_CDN_BASE}/client-freehand.svg`,
   vibe: `${GITHUB_CDN_BASE}/client-generic.svg`,
+  raven: `${GITHUB_CDN_BASE}/client-raven.png`,
 };
 
 export const SOURCE_COLORS: Record<ClientType, string> = {
@@ -250,12 +252,13 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
   mizar: "#3B5CF6",
   freehand: "#FF8A2A",
   vibe: "#FA520F",
+  raven: "#7C3AED",
 };
 
 /**
  * Every client the CLI scans, in display order.
  *
- * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 63 entries,
+ * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 64 entries,
  * excluding the two filter-only aliases (`synthetic`, `9router`) that have no
  * scan path of their own. Kept as an explicit list rather than derived from
  * SOURCE_DISPLAY_NAMES, which also carries those aliases and legacy keys.
@@ -313,6 +316,7 @@ export const SUPPORTED_CLIENTS: readonly ClientType[] = [
   "prime-agent",
   "qoder",
   "qwen",
+  "raven",
   "reasonix",
   "roocode",
   "senpi",
