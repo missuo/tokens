@@ -180,6 +180,7 @@ Tokens automatically detects these clients once they have written sessions.
 | [Fx](https://github.com/vercel-labs/fx) | `~/.fx/sessions/<sessionId>/usage-v2.json` (per-session aggregates) |
 | [Mizar](https://github.com/Mieluoxxx/Mizar) | `~/.mizar/sessions/<encoded-cwd>/<timestamp>_<sessionId>.jsonl` (override with `MIZAR_SESSIONS_DIR` or `MIZAR_HOME`) |
 | [Freehand](https://github.com/microsoft/FreeHand) | `~/.freehand/sessions/<sessionId>/` with per-call usage in `~/.freehand/trace/<sessionId>/` (override with `FREEHAND_HOME`) |
+| Grok Build | `~/.grok/sessions/*/*/updates.jsonl`, `~/.grok/agent-host/sessions/*/usage.json`, and `~/.grok/logs/unified.jsonl` (override with `GROK_HOME`) |
 | [Mistral Vibe](https://github.com/mistralai/mistral-vibe) (`--client vibe`) | `~/.vibe/logs/session/unified/<sessionId>/` (override with `VIBE_HOME`). Both `vibe` and `vibe-acp` write usage to `journal/*.jsonl`. Dates come from the matching generation manifest or, if unavailable, session metadata. |
 
 </details>
