@@ -20,6 +20,7 @@ use super::utils::{
 use super::{normalize_workspace_key, workspace_label_from_key, UnifiedMessage};
 use crate::TokenBreakdown;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -1459,19 +1460,939 @@ pub(crate) fn grok_related_paths(path: &Path) -> Vec<(String, PathBuf)> {
     related
 }
 
-/// Uses the richer, per-inference unified log for sessions it covers. Legacy
-/// updates remain a fallback for sessions absent from that log, avoiding an
-/// additive merge of two representations of the same activity.
-pub fn prefer_unified_log_messages(mut messages: Vec<UnifiedMessage>) -> Vec<UnifiedMessage> {
-    let unified_sessions: HashSet<String> = messages
-        .iter()
-        .filter(|message| is_unified_log_message(message))
-        .map(|message| message.session_id.clone())
-        .collect();
+type GrokAggregateCoverageKey = (String, i64, i64, i64, i64, i64, usize);
+type GrokTokenCoverageKey = (String, i64, i64, i64, i64, i64);
 
-    if unified_sessions.is_empty() {
+fn aggregate_coverage_key(
+    session_id: &str,
+    tokens: &TokenBreakdown,
+    calls: usize,
+) -> GrokAggregateCoverageKey {
+    (
+        session_id.to_string(),
+        tokens.input,
+        tokens.output,
+        tokens.cache_read,
+        tokens.cache_write,
+        tokens.reasoning,
+        calls,
+    )
+}
+
+fn token_coverage_key(session_id: &str, tokens: &TokenBreakdown) -> GrokTokenCoverageKey {
+    (
+        session_id.to_string(),
+        tokens.input,
+        tokens.output,
+        tokens.cache_read,
+        tokens.cache_write,
+        tokens.reasoning,
+    )
+}
+
+struct AgentHostKeyParts<'a> {
+    calls: Option<usize>,
+    snapshot_updated_at: Option<i64>,
+    canonical_suffix: &'a str,
+}
+
+fn parse_agent_host_key<'a>(message: &'a UnifiedMessage) -> Option<AgentHostKeyParts<'a>> {
+    let rest = message
+        .dedup_key
+        .as_deref()?
+        .strip_prefix(AGENT_HOST_USAGE_DEDUP_PREFIX)?
+        .strip_prefix(message.session_id.as_str())?;
+    if let Some(after_ah) = rest.strip_prefix(":ah;") {
+        let colon = after_ah.find(':')?;
+        let meta = &after_ah[..colon];
+        let canonical_suffix = &after_ah[colon..];
+        let mut calls = None;
+        let mut snapshot_updated_at = None;
+        for field in meta.split(';') {
+            if let Some(val) = field.strip_prefix("c=") {
+                calls = val.parse::<usize>().ok().filter(|&c| c > 0);
+            } else if let Some(val) = field.strip_prefix("u=") {
+                snapshot_updated_at = val.parse::<i64>().ok();
+            }
+        }
+        Some(AgentHostKeyParts {
+            calls,
+            snapshot_updated_at,
+            canonical_suffix,
+        })
+    } else {
+        Some(AgentHostKeyParts {
+            calls: None,
+            snapshot_updated_at: None,
+            canonical_suffix: rest,
+        })
+    }
+}
+
+fn agent_host_calls(message: &UnifiedMessage) -> usize {
+    parse_agent_host_key(message)
+        .and_then(|parts| parts.calls)
+        .unwrap_or_else(|| message.message_count.max(1) as usize)
+}
+
+fn agent_host_snapshot_updated_at(message: &UnifiedMessage) -> Option<i64> {
+    parse_agent_host_key(message).and_then(|parts| parts.snapshot_updated_at)
+}
+
+fn canonical_grok_dedup_key(message: &UnifiedMessage) -> Option<Cow<'_, str>> {
+    let key = message.dedup_key.as_deref()?;
+    if let Some(parts) = parse_agent_host_key(message) {
+        if parts.calls.is_some() || parts.snapshot_updated_at.is_some() {
+            return Some(Cow::Owned(format!(
+                "{AGENT_HOST_USAGE_DEDUP_PREFIX}{}{}",
+                message.session_id, parts.canonical_suffix
+            )));
+        }
+    }
+    Some(Cow::Borrowed(key))
+}
+
+struct UnifiedTurnCoverage {
+    by_aggregate: HashMap<GrokAggregateCoverageKey, Vec<Vec<usize>>>,
+    by_session: HashMap<String, Vec<(TokenBreakdown, Vec<usize>)>>,
+}
+
+/// Complete unified turns keyed by their summed token breakdown and call
+/// count (number of `shell.turn.inference_done` rows in the turn), plus
+/// chronological per-session turn lists for session-level rollups.
+fn unified_turn_coverage(messages: &[UnifiedMessage]) -> UnifiedTurnCoverage {
+    let mut by_session_rows: HashMap<&str, Vec<(usize, &UnifiedMessage)>> = HashMap::new();
+    for (index, message) in messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| is_unified_log_message(message))
+    {
+        by_session_rows
+            .entry(&message.session_id)
+            .or_default()
+            .push((index, message));
+    }
+
+    let mut by_aggregate: HashMap<GrokAggregateCoverageKey, Vec<Vec<usize>>> = HashMap::new();
+    let mut by_session: HashMap<String, Vec<(TokenBreakdown, Vec<usize>)>> = HashMap::new();
+    for (session_id, mut session_messages) in by_session_rows {
+        session_messages.sort_by_key(|(index, message)| (message.timestamp, *index));
+        let mut turn: Option<(TokenBreakdown, Vec<usize>)> = None;
+
+        for (index, message) in session_messages {
+            if message.is_turn_start {
+                if let Some((tokens, rows)) = turn.take() {
+                    by_aggregate
+                        .entry(aggregate_coverage_key(session_id, &tokens, rows.len()))
+                        .or_default()
+                        .push(rows.clone());
+                    by_session
+                        .entry(session_id.to_string())
+                        .or_default()
+                        .push((tokens, rows));
+                }
+                turn = Some((TokenBreakdown::default(), Vec::new()));
+            }
+            if let Some((tokens, rows)) = turn.as_mut() {
+                tokens.add_assign_saturating(&message.tokens);
+                rows.push(index);
+            }
+        }
+
+        if let Some((tokens, rows)) = turn {
+            by_aggregate
+                .entry(aggregate_coverage_key(session_id, &tokens, rows.len()))
+                .or_default()
+                .push(rows.clone());
+            by_session
+                .entry(session_id.to_string())
+                .or_default()
+                .push((tokens, rows));
+        }
+    }
+
+    UnifiedTurnCoverage {
+        by_aggregate,
+        by_session,
+    }
+}
+
+/// Claims an unconsumed unified turn from `candidates`. With `written_at`, a
+/// turn qualifies only if every row in the turn was logged at or before that
+/// time (an agent-host turn completes at `endedAt`), and the latest such turn
+/// wins so identical token signatures in one session resolve to the nearest
+/// preceding turn.
+fn claim_unified_turn(
+    candidates: Option<&Vec<Vec<usize>>>,
+    messages: &[UnifiedMessage],
+    consumed: &mut [bool],
+    written_at: Option<i64>,
+) -> Option<Vec<usize>> {
+    let available = candidates?
+        .iter()
+        .filter(|rows| !rows.is_empty() && rows.iter().all(|&row| !consumed[row]));
+    let rows = match written_at {
+        Some(written_at) => available
+            .filter(|rows| {
+                rows.iter()
+                    .all(|&row| messages[row].timestamp <= written_at)
+            })
+            .max_by_key(|rows| messages[rows[0]].timestamp)?,
+        None => available.into_iter().next()?,
+    };
+    for &row in rows {
+        consumed[row] = true;
+    }
+    Some(rows.clone())
+}
+
+/// Claims an unconsumed unified turn from `candidates` that started at or
+/// after `started_at` (for `startedAt`-only turns lacking a completion clock),
+/// choosing the earliest qualifying turn.
+fn claim_unified_turn_at_or_after(
+    candidates: Option<&Vec<Vec<usize>>>,
+    messages: &[UnifiedMessage],
+    consumed: &mut [bool],
+    started_at: i64,
+) -> Option<Vec<usize>> {
+    let rows = candidates?
+        .iter()
+        .filter(|rows| !rows.is_empty() && rows.iter().all(|&row| !consumed[row]))
+        .filter(|rows| messages[rows[0]].timestamp >= started_at)
+        .min_by_key(|rows| messages[rows[0]].timestamp)?;
+    for &row in rows {
+        consumed[row] = true;
+    }
+    Some(rows.clone())
+}
+
+/// Claims all remaining unconsumed unified turns in `session_id` (ending at
+/// or before `max_ts`, when bounded by a snapshot's explicit `updatedAt`)
+/// when their summed token breakdown and call count match a session-level
+/// agent-host rollup (`:session:` or `:session-gap`) exactly.
+fn claim_unified_session_turns(
+    by_session: &HashMap<String, Vec<(TokenBreakdown, Vec<usize>)>>,
+    messages: &[UnifiedMessage],
+    session_id: &str,
+    consumed: &mut [bool],
+    expected_tokens: &TokenBreakdown,
+    expected_calls: usize,
+    max_ts: Option<i64>,
+) -> Option<Vec<usize>> {
+    let turns = by_session.get(session_id)?;
+    let mut sum_tokens = TokenBreakdown::default();
+    let mut matched_rows = Vec::new();
+    for (tokens, rows) in turns {
+        if rows.is_empty() || rows.iter().any(|&row| consumed[row]) {
+            continue;
+        }
+        if max_ts.is_some_and(|max_ts| rows.iter().any(|&row| messages[row].timestamp > max_ts)) {
+            continue;
+        }
+        sum_tokens.add_assign_saturating(tokens);
+        matched_rows.extend_from_slice(rows);
+    }
+    if matched_rows.is_empty()
+        || sum_tokens != *expected_tokens
+        || matched_rows.len() != expected_calls
+    {
+        return None;
+    }
+    for &row in &matched_rows {
+        consumed[row] = true;
+    }
+    Some(matched_rows)
+}
+
+fn token_breakdown_fits(part: &TokenBreakdown, whole: &TokenBreakdown) -> bool {
+    part.input <= whole.input
+        && part.output <= whole.output
+        && part.cache_read <= whole.cache_read
+        && part.cache_write <= whole.cache_write
+        && part.reasoning <= whole.reasoning
+}
+
+/// Claims unconsumed unified turns of `session_id`, oldest first, that
+/// completed at or before `max_ts` (when bounded by a snapshot's explicit
+/// `updatedAt`) while their running token breakdown and call count still fit
+/// inside a session-level agent-host rollup bucket by bucket.
+fn claim_unified_session_turns_within(
+    by_session: &HashMap<String, Vec<(TokenBreakdown, Vec<usize>)>>,
+    messages: &[UnifiedMessage],
+    session_id: &str,
+    consumed: &mut [bool],
+    limit_tokens: &TokenBreakdown,
+    limit_calls: usize,
+    max_ts: Option<i64>,
+) -> Vec<usize> {
+    let Some(turns) = by_session.get(session_id) else {
+        return Vec::new();
+    };
+    let mut sum_tokens = TokenBreakdown::default();
+    let mut sum_calls = 0usize;
+    let mut claimed = Vec::new();
+    for (tokens, rows) in turns {
+        if rows.is_empty() || rows.iter().any(|&row| consumed[row]) {
+            continue;
+        }
+        if max_ts.is_some_and(|max_ts| rows.iter().any(|&row| messages[row].timestamp > max_ts)) {
+            continue;
+        }
+        let mut next_tokens = sum_tokens.clone();
+        next_tokens.add_assign_saturating(tokens);
+        let next_calls = sum_calls.saturating_add(rows.len());
+        if next_calls > limit_calls || !token_breakdown_fits(&next_tokens, limit_tokens) {
+            continue;
+        }
+        sum_tokens = next_tokens;
+        sum_calls = next_calls;
+        claimed.extend_from_slice(rows);
+    }
+    for &row in &claimed {
+        consumed[row] = true;
+    }
+    claimed
+}
+
+/// Claims kept legacy usage records of `session_id`, oldest first, that were
+/// recorded at or before `max_ts` (when bounded by a snapshot's explicit
+/// `updatedAt`) while they still fit inside a session-level agent-host rollup
+/// bucket by bucket.
+fn claim_legacy_rows_within(
+    messages: &[UnifiedMessage],
+    keep: &[bool],
+    claimed_by_rollup: &mut [bool],
+    session_id: &str,
+    limit_tokens: &TokenBreakdown,
+    max_ts: Option<i64>,
+) -> Vec<usize> {
+    let mut candidates: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(idx, msg)| {
+            keep[*idx]
+                && !claimed_by_rollup[*idx]
+                && msg.session_id.as_str() == session_id
+                && is_legacy_usage_message(msg)
+                && max_ts.is_none_or(|max| msg.timestamp <= max)
+        })
+        .map(|(idx, _)| idx)
+        .collect();
+    candidates.sort_by(|&a, &b| {
+        (messages[a].timestamp, messages[a].dedup_key.as_deref())
+            .cmp(&(messages[b].timestamp, messages[b].dedup_key.as_deref()))
+    });
+    let mut sum_tokens = TokenBreakdown::default();
+    let mut claimed = Vec::new();
+    for idx in candidates {
+        let mut next_tokens = sum_tokens.clone();
+        next_tokens.add_assign_saturating(&messages[idx].tokens);
+        if !token_breakdown_fits(&next_tokens, limit_tokens) {
+            continue;
+        }
+        sum_tokens = next_tokens;
+        claimed_by_rollup[idx] = true;
+        claimed.push(idx);
+    }
+    claimed
+}
+
+/// Removes the claimed rows' tokens and turn counts from a session-level
+/// agent-host rollup so only the uncovered remainder stays counted. Rollup
+/// rows of the claimed row's model absorb it first; rows left without tokens
+/// are dropped.
+fn shrink_agent_host_rollup(
+    messages: &mut [UnifiedMessage],
+    rollup_rows: &[usize],
+    claimed_rows: &[usize],
+    keep: &mut [bool],
+) {
+    for &claimed in claimed_rows {
+        let mut need = messages[claimed].tokens.clone();
+        let mut need_turns = messages[claimed].message_count.max(0);
+        let claimed_model = messages[claimed].model_id.clone();
+        let mut order = rollup_rows.to_vec();
+        order.sort_by_key(|&row| messages[row].model_id != claimed_model);
+        for row in order {
+            let tokens = &mut messages[row].tokens;
+            for (have, want) in [
+                (&mut tokens.input, &mut need.input),
+                (&mut tokens.output, &mut need.output),
+                (&mut tokens.cache_read, &mut need.cache_read),
+                (&mut tokens.cache_write, &mut need.cache_write),
+                (&mut tokens.reasoning, &mut need.reasoning),
+            ] {
+                let take = (*have).min(*want).max(0);
+                *have -= take;
+                *want -= take;
+            }
+            let take_turns = messages[row].message_count.max(0).min(need_turns);
+            messages[row].message_count -= take_turns;
+            need_turns -= take_turns;
+        }
+    }
+
+    let mut remaining_rows = Vec::new();
+    let mut remaining_turns = 0i32;
+    for &row in rollup_rows {
+        if messages[row].tokens.total() <= 0 {
+            keep[row] = false;
+        } else {
+            remaining_rows.push(row);
+            remaining_turns = remaining_turns.saturating_add(messages[row].message_count.max(0));
+        }
+    }
+    // Tokens remain, so at least one turn produced them.
+    if let Some(&first_remaining) = remaining_rows.first() {
+        if remaining_turns == 0 {
+            messages[first_remaining].message_count = 1;
+            messages[first_remaining].is_turn_start = true;
+        }
+    }
+}
+
+/// Claims an unconsumed unified row from `candidates` whose token breakdown
+/// matches an agent-host single-call unit, preferring a compatible model when
+/// multiple identical rows share the same timestamp.
+fn claim_compatible_unified_row(
+    candidates: Option<&Vec<usize>>,
+    messages: &[UnifiedMessage],
+    consumed: &mut [bool],
+    tokens: &TokenBreakdown,
+    model_id: Option<&str>,
+) -> Option<usize> {
+    let candidates = candidates?;
+    let compatible = candidates.iter().copied().find(|&row| {
+        !consumed[row]
+            && messages[row].tokens == *tokens
+            && model_id.is_none_or(|model| models_compatible(model, &messages[row].model_id))
+    });
+    let row = compatible.or_else(|| {
+        candidates
+            .iter()
+            .copied()
+            .find(|&row| !consumed[row] && messages[row].tokens == *tokens)
+    })?;
+    consumed[row] = true;
+    Some(row)
+}
+
+/// Flattens per-file Grok parse results, keeping only the newest `usage.json`
+/// snapshot of each agent-host session when several copies of one session's
+/// file were scanned (for example a backup under `extraScanPaths.grok`).
+///
+/// `usage.json` is rewritten as a whole cumulative snapshot, so an older copy
+/// is not a prefix of the live file: a turn still in progress there has a
+/// `turn-started` key, and a remainder later attributed to turns has a
+/// `session-gap` key. Row-level dedup cannot pair those with the live rows,
+/// so the older copy is dropped as a whole. Usage only grows, so the copy with
+/// the larger token total is newer; ties use explicit snapshot observation
+/// time (persisted in the agent-host `dedup_key` across warm cache scans),
+/// then prefer per-turn rows, then the later row clock, then call count.
+/// Legacy and unified files are append-only, so their copies are left to
+/// row-level dedup.
+pub fn select_latest_agent_host_snapshots(files: Vec<Vec<UnifiedMessage>>) -> Vec<UnifiedMessage> {
+    type SnapshotRank = (i64, Option<i64>, bool, i64, usize);
+    let snapshot = |messages: &[UnifiedMessage]| -> Option<(String, SnapshotRank)> {
+        let first = messages.first()?;
+        let single_session = messages.iter().all(|message| {
+            is_agent_host_usage_message(message) && message.session_id == first.session_id
+        });
+        if !single_session {
+            return None;
+        }
+        let total = messages
+            .iter()
+            .fold(0i64, |total, m| total.saturating_add(m.tokens.total()));
+        let per_turn = !messages
+            .iter()
+            .any(|m| is_agent_host_session_rollup(m) || is_agent_host_session_gap(m));
+        let latest = messages.iter().map(|m| m.timestamp).max().unwrap_or(0);
+        let calls = messages
+            .iter()
+            .fold(0usize, |sum, m| sum.saturating_add(agent_host_calls(m)));
+        Some((
+            first.session_id.clone(),
+            (
+                total,
+                agent_host_snapshot_updated_at(first),
+                per_turn,
+                latest,
+                calls,
+            ),
+        ))
+    };
+
+    let ranks: Vec<Option<(String, SnapshotRank)>> =
+        files.iter().map(|messages| snapshot(messages)).collect();
+    let mut newest: HashMap<&str, (SnapshotRank, usize)> = HashMap::new();
+    for (file_idx, rank) in ranks.iter().enumerate() {
+        let Some((session_id, rank)) = rank else {
+            continue;
+        };
+        match newest.entry(session_id.as_str()) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert((*rank, file_idx));
+            }
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                if *rank > entry.get().0 {
+                    entry.insert((*rank, file_idx));
+                }
+            }
+        }
+    }
+    let selected: HashSet<usize> = newest.values().map(|(_, file_idx)| *file_idx).collect();
+
+    files
+        .into_iter()
+        .zip(&ranks)
+        .enumerate()
+        .filter(|(file_idx, (_, rank))| rank.is_none() || selected.contains(file_idx))
+        .flat_map(|(_, (messages, _))| messages)
+        .collect()
+}
+
+fn grok_row_completeness_rank(
+    message: &UnifiedMessage,
+) -> (i64, usize, Option<i64>, bool, bool, i64) {
+    let calls = if is_agent_host_usage_message(message) {
+        agent_host_calls(message)
+    } else {
+        message.message_count.max(0) as usize
+    };
+    (
+        message.tokens.total(),
+        calls,
+        agent_host_snapshot_updated_at(message),
+        message.model_id != UNKNOWN_MODEL,
+        message.workspace_key.is_some(),
+        message.timestamp,
+    )
+}
+
+fn merge_duplicate_grok_message(existing: &mut UnifiedMessage, candidate: UnifiedMessage) {
+    let (winner, loser) =
+        if grok_row_completeness_rank(&candidate) > grok_row_completeness_rank(existing) {
+            let prev = std::mem::replace(existing, candidate);
+            (existing, prev)
+        } else {
+            (existing, candidate)
+        };
+    if winner.model_id == UNKNOWN_MODEL
+        && !winner.model_attribution_conflicted
+        && loser.model_id != UNKNOWN_MODEL
+        && !loser.model_attribution_conflicted
+    {
+        winner.model_id = loser.model_id;
+    }
+    if winner.workspace_key.is_none() && loser.workspace_key.is_some() {
+        winner.workspace_key = loser.workspace_key;
+        winner.workspace_label = loser.workspace_label;
+    }
+    if winner.duration_ms.is_none() && loser.duration_ms.is_some() {
+        winner.duration_ms = loser.duration_ms;
+    }
+}
+
+/// Deduplicates Grok rows sharing a canonical `dedup_key` across mirrored
+/// roots (for example `~/.grok` and a backup under `extraScanPaths.grok`),
+/// merging same-key rows by completeness so a stale or partial copy scanned
+/// first never drops tokens, calls, model attribution, or workspace metadata
+/// from a richer copy.
+pub fn deduplicate_grok_messages(messages: Vec<UnifiedMessage>) -> Vec<UnifiedMessage> {
+    let mut deduped: Vec<UnifiedMessage> = Vec::with_capacity(messages.len());
+    let mut seen: HashMap<String, usize> = HashMap::with_capacity(messages.len());
+    for message in messages {
+        if let Some(key) = canonical_grok_dedup_key(&message) {
+            if let Some(&index) = seen.get(key.as_ref()) {
+                merge_duplicate_grok_message(&mut deduped[index], message);
+                continue;
+            }
+            seen.insert(key.into_owned(), deduped.len());
+        }
+        deduped.push(message);
+    }
+    deduped
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum AgentHostUnitKind {
+    Turn,
+    Session,
+    SessionGap,
+}
+
+struct AgentHostUnit {
+    kind: AgentHostUnitKind,
+    started_only: bool,
+    unbounded_clock: bool,
+    rows: Vec<usize>,
+    tokens: TokenBreakdown,
+    calls: usize,
+    timestamp: i64,
+}
+
+impl AgentHostUnit {
+    fn rollup_cutoff(&self) -> Option<i64> {
+        (self.kind != AgentHostUnitKind::Turn && !self.unbounded_clock).then_some(self.timestamp)
+    }
+}
+
+fn build_agent_host_units(messages: &[UnifiedMessage]) -> Vec<AgentHostUnit> {
+    let mut units: Vec<AgentHostUnit> = Vec::new();
+    let mut turn_groups: HashMap<(String, String), usize> = HashMap::new();
+    let mut session_groups: HashMap<String, usize> = HashMap::new();
+
+    for (index, message) in messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| is_agent_host_usage_message(message))
+    {
+        let calls = agent_host_calls(message);
+        if let Some((turn_key, started_only)) = agent_host_turn_key(message) {
+            let group_key = (message.session_id.clone(), turn_key.to_string());
+            if let Some(&unit_idx) = turn_groups.get(&group_key) {
+                let unit = &mut units[unit_idx];
+                unit.rows.push(index);
+                unit.tokens.add_assign_saturating(&message.tokens);
+                unit.calls = unit.calls.saturating_add(calls);
+                unit.timestamp = unit.timestamp.max(message.timestamp);
+                unit.started_only &= started_only;
+            } else {
+                let unit_idx = units.len();
+                units.push(AgentHostUnit {
+                    kind: AgentHostUnitKind::Turn,
+                    started_only,
+                    unbounded_clock: false,
+                    rows: vec![index],
+                    tokens: message.tokens.clone(),
+                    calls,
+                    timestamp: message.timestamp,
+                });
+                turn_groups.insert(group_key, unit_idx);
+            }
+        } else if is_agent_host_session_rollup(message) {
+            let unbounded_clock = is_agent_host_unbounded_rollup(message);
+            if let Some(&unit_idx) = session_groups.get(&message.session_id) {
+                let unit = &mut units[unit_idx];
+                unit.rows.push(index);
+                unit.tokens.add_assign_saturating(&message.tokens);
+                unit.calls = unit.calls.saturating_add(calls);
+                unit.timestamp = unit.timestamp.max(message.timestamp);
+                unit.unbounded_clock &= unbounded_clock;
+            } else {
+                let unit_idx = units.len();
+                units.push(AgentHostUnit {
+                    kind: AgentHostUnitKind::Session,
+                    started_only: false,
+                    unbounded_clock,
+                    rows: vec![index],
+                    tokens: message.tokens.clone(),
+                    calls,
+                    timestamp: message.timestamp,
+                });
+                session_groups.insert(message.session_id.clone(), unit_idx);
+            }
+        } else {
+            let kind = if is_agent_host_session_gap(message) {
+                AgentHostUnitKind::SessionGap
+            } else {
+                AgentHostUnitKind::Turn
+            };
+            units.push(AgentHostUnit {
+                kind,
+                started_only: false,
+                unbounded_clock: is_agent_host_unbounded_rollup(message),
+                rows: vec![index],
+                tokens: message.tokens.clone(),
+                calls,
+                timestamp: message.timestamp,
+            });
+        }
+    }
+
+    units
+}
+
+fn agent_host_unit_model<'a>(
+    messages: &'a [UnifiedMessage],
+    unit: &AgentHostUnit,
+) -> Option<&'a str> {
+    (unit.rows.len() == 1).then(|| messages[unit.rows[0]].model_id.as_str())
+}
+
+/// The model of a single-model agent-host unit, unless it is unknown.
+fn agent_host_unit_known_model(
+    messages: &[UnifiedMessage],
+    unit: &AgentHostUnit,
+) -> Option<String> {
+    (unit.rows.len() == 1)
+        .then(|| &messages[unit.rows[0]].model_id)
+        .filter(|model_id| *model_id != UNKNOWN_MODEL)
+        .cloned()
+}
+
+fn deduplicate_legacy_against_agent_host(
+    messages: &mut [UnifiedMessage],
+    ah_units: &[AgentHostUnit],
+    keep: &mut [bool],
+) {
+    let surviving_units: Vec<usize> = ah_units
+        .iter()
+        .enumerate()
+        .filter_map(|(unit_idx, unit)| unit.rows.iter().all(|&row| keep[row]).then_some(unit_idx))
+        .collect();
+    if surviving_units.is_empty() {
+        return;
+    }
+
+    let mut ah_by_tokens: HashMap<GrokTokenCoverageKey, Vec<usize>> = HashMap::new();
+    let mut ah_by_activity: HashMap<(String, i64, i64), Vec<usize>> = HashMap::new();
+
+    for &unit_idx in &surviving_units {
+        let unit = &ah_units[unit_idx];
+        let session_id = &messages[unit.rows[0]].session_id;
+        let key = token_coverage_key(session_id, &unit.tokens);
+        ah_by_tokens.entry(key).or_default().push(unit_idx);
+        if unit.rows.len() == 1 {
+            ah_by_activity
+                .entry((session_id.clone(), unit.timestamp, unit.tokens.total()))
+                .or_default()
+                .push(unit_idx);
+        }
+    }
+
+    let mut ah_consumed = vec![false; ah_units.len()];
+
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    struct LegacyAgentHostMatch {
+        model_mismatch: bool,
+        unit_kind: AgentHostUnitKind,
+        timestamp_diff: u64,
+        unit_timestamp: i64,
+        legacy_timestamp: i64,
+        unit_key: String,
+        legacy_key: String,
+        unit_idx: usize,
+        legacy_idx: usize,
+    }
+
+    // Match surviving structured legacy usage records against surviving
+    // agent-host units by full token breakdown, preferring compatible models
+    // first, explicit turns before rollups, and closest timestamps next with
+    // deterministic dedup-key tie-breaking.
+    let mut candidate_pairs: Vec<LegacyAgentHostMatch> = Vec::new();
+    for (legacy_idx, msg) in messages.iter().enumerate() {
+        if !keep[legacy_idx] || !is_legacy_usage_message(msg) {
+            continue;
+        }
+        let key = token_coverage_key(&msg.session_id, &msg.tokens);
+        let Some(unit_indices) = ah_by_tokens.get(&key) else {
+            continue;
+        };
+        let legacy_key = msg.dedup_key.clone().unwrap_or_default();
+        for &unit_idx in unit_indices {
+            let unit = &ah_units[unit_idx];
+            if unit
+                .rollup_cutoff()
+                .is_some_and(|max_ts| msg.timestamp > max_ts)
+            {
+                continue;
+            }
+            let model_mismatch = agent_host_unit_model(messages, unit)
+                .is_some_and(|model| !models_compatible(model, &msg.model_id));
+            let unit_key = messages[unit.rows[0]].dedup_key.clone().unwrap_or_default();
+            candidate_pairs.push(LegacyAgentHostMatch {
+                model_mismatch,
+                unit_kind: unit.kind,
+                timestamp_diff: unit.timestamp.abs_diff(msg.timestamp),
+                unit_timestamp: unit.timestamp,
+                legacy_timestamp: msg.timestamp,
+                unit_key,
+                legacy_key: legacy_key.clone(),
+                unit_idx,
+                legacy_idx,
+            });
+        }
+    }
+    candidate_pairs.sort_unstable();
+
+    for pair in candidate_pairs {
+        if !keep[pair.legacy_idx] || ah_consumed[pair.unit_idx] {
+            continue;
+        }
+        keep[pair.legacy_idx] = false;
+        ah_consumed[pair.unit_idx] = true;
+        // Carry legacy model attribution onto a single-model agent-host unit
+        // whose own model was unknown.
+        let unit = &ah_units[pair.unit_idx];
+        if unit.rows.len() == 1 {
+            let ah_row = unit.rows[0];
+            let legacy_model = messages[pair.legacy_idx].model_id.clone();
+            if messages[ah_row].model_id == UNKNOWN_MODEL && legacy_model != UNKNOWN_MODEL {
+                messages[ah_row].model_id = legacy_model;
+            }
+        }
+    }
+
+    // If a coarse session-level rollup (`:session:` or `:session-gap`) was not
+    // matched to a single legacy row, check whether the session's remaining
+    // per-turn legacy usage records sum to its exact breakdown. Keep the
+    // richer per-turn legacy records and drop the coarse rollup. Otherwise,
+    // shrink the rollup by the legacy records that fit inside it bucket by
+    // bucket so only the uncovered remainder stays counted.
+    let mut legacy_claimed_by_rollup = vec![false; messages.len()];
+    for &unit_idx in &surviving_units {
+        if ah_consumed[unit_idx] {
+            continue;
+        }
+        let unit = &ah_units[unit_idx];
+        if !matches!(
+            unit.kind,
+            AgentHostUnitKind::Session | AgentHostUnitKind::SessionGap
+        ) {
+            continue;
+        }
+        let session_id = messages[unit.rows[0]].session_id.clone();
+        let max_ts = unit.rollup_cutoff();
+        let mut legacy_rows = Vec::new();
+        let mut legacy_tokens = TokenBreakdown::default();
+        for (legacy_idx, msg) in messages.iter().enumerate() {
+            if !keep[legacy_idx]
+                || legacy_claimed_by_rollup[legacy_idx]
+                || msg.session_id != session_id
+                || !is_legacy_usage_message(msg)
+                || max_ts.is_some_and(|max| msg.timestamp > max)
+            {
+                continue;
+            }
+            legacy_tokens.add_assign_saturating(&msg.tokens);
+            legacy_rows.push(legacy_idx);
+        }
+        if legacy_rows.len() >= 2 && legacy_tokens == unit.tokens {
+            for &row in &unit.rows {
+                keep[row] = false;
+            }
+            for &legacy_idx in &legacy_rows {
+                legacy_claimed_by_rollup[legacy_idx] = true;
+            }
+            ah_consumed[unit_idx] = true;
+            continue;
+        }
+
+        let claimed = claim_legacy_rows_within(
+            messages,
+            keep,
+            &mut legacy_claimed_by_rollup,
+            &session_id,
+            &unit.tokens,
+            max_ts,
+        );
+        if claimed.is_empty() {
+            continue;
+        }
+        let rollup_rows = unit.rows.clone();
+        shrink_agent_host_rollup(messages, &rollup_rows, &claimed, keep);
+        if rollup_rows.iter().all(|&row| !keep[row]) {
+            ah_consumed[unit_idx] = true;
+        }
+    }
+
+    // Build fallback timestamp counts only from agent-host units that are still
+    // kept after session-rollup drops, incrementing once per logical unit.
+    let mut ah_fallback_timestamps: HashMap<(String, i64), usize> = HashMap::new();
+    for &unit_idx in &surviving_units {
+        let unit = &ah_units[unit_idx];
+        if !unit.rows.iter().all(|&row| keep[row]) {
+            continue;
+        }
+        let session_id = &messages[unit.rows[0]].session_id;
+        *ah_fallback_timestamps
+            .entry((session_id.clone(), unit.timestamp))
+            .or_insert(0usize) += 1;
+    }
+
+    // Counter fallback and non-usage rows lack a per-bucket token breakdown.
+    // Match exact-activity hits first (decrementing fallback coverage when a
+    // fallback row claims a unit so one agent-host turn cannot suppress two
+    // fallback rows in either input order), then match remaining fallback rows
+    // by timestamp.
+    for (legacy_idx, msg) in messages.iter().enumerate() {
+        if !keep[legacy_idx]
+            || is_unified_log_message(msg)
+            || is_agent_host_usage_message(msg)
+            || is_legacy_usage_message(msg)
+        {
+            continue;
+        }
+        let key = (msg.session_id.clone(), msg.timestamp, msg.tokens.total());
+        if let Some(&unit_idx) = ah_by_activity.get(&key).and_then(|indices| {
+            indices
+                .iter()
+                .find(|&&unit_idx| {
+                    !ah_consumed[unit_idx]
+                        && ah_units[unit_idx].rows.iter().all(|&row| keep[row])
+                        && agent_host_unit_model(messages, &ah_units[unit_idx])
+                            .is_none_or(|model| models_compatible(model, &msg.model_id))
+                })
+                .or_else(|| {
+                    indices.iter().find(|&&unit_idx| {
+                        !ah_consumed[unit_idx]
+                            && ah_units[unit_idx].rows.iter().all(|&row| keep[row])
+                    })
+                })
+        }) {
+            ah_consumed[unit_idx] = true;
+            keep[legacy_idx] = false;
+            if is_legacy_counter_fallback_message(msg) {
+                consume_count(
+                    &mut ah_fallback_timestamps,
+                    &(msg.session_id.clone(), msg.timestamp),
+                );
+            }
+        }
+    }
+
+    for (legacy_idx, msg) in messages.iter().enumerate() {
+        if !keep[legacy_idx] || !is_legacy_counter_fallback_message(msg) {
+            continue;
+        }
+        if consume_count(
+            &mut ah_fallback_timestamps,
+            &(msg.session_id.clone(), msg.timestamp),
+        ) {
+            keep[legacy_idx] = false;
+        }
+    }
+}
+
+/// Uses the richer, per-inference unified log for sessions it covers, and
+/// deduplicates agent-host `usage.json` rows against both unified turns and
+/// legacy `updates.jsonl` rows when they represent the same activity.
+///
+/// For sessions without agent-host rows, this preserves the fork's exact
+/// span-based legacy-vs-unified rule (missuo/tokens#54): unified rows are kept
+/// from the session's first unified row onwards, and legacy rows stamped
+/// before that row are kept as earlier history.
+pub fn prefer_unified_log_messages(mut messages: Vec<UnifiedMessage>) -> Vec<UnifiedMessage> {
+    let has_unified = messages.iter().any(is_unified_log_message);
+    let has_agent_host = messages.iter().any(is_agent_host_usage_message);
+    let has_legacy = messages
+        .iter()
+        .any(|message| !is_unified_log_message(message) && !is_agent_host_usage_message(message));
+
+    if !has_unified && !(has_agent_host && has_legacy) {
         return messages;
     }
+
+    // Group agent-host turn and session rows before model attribution can
+    // replace `UNKNOWN_MODEL` on a row whose dedup key still ends with the
+    // original model suffix.
+    let mut ah_units = if has_agent_host {
+        build_agent_host_units(&messages)
+    } else {
+        Vec::new()
+    };
 
     let mut legacy_models = HashMap::new();
     let mut legacy_workspaces = HashMap::new();
@@ -1514,7 +2435,7 @@ pub fn prefer_unified_log_messages(mut messages: Vec<UnifiedMessage>) -> Vec<Uni
 
     for message in messages
         .iter_mut()
-        .filter(|message| is_unified_log_message(message))
+        .filter(|message| is_unified_log_message(message) || is_agent_host_usage_message(message))
     {
         if message.model_id == UNKNOWN_MODEL && !message.model_attribution_conflicted {
             if let Some(Some(model_id)) = legacy_models.get(&message.session_id) {
@@ -1530,45 +2451,305 @@ pub fn prefer_unified_log_messages(mut messages: Vec<UnifiedMessage>) -> Vec<Uni
         }
     }
 
-    // Fork (missuo/tokens): one representation per span of a session.
-    //
-    // Grok does not stop writing `updates.jsonl` once it starts writing
-    // `logs/unified.jsonl`; it writes both. A legacy `turn_completed` row is a
-    // rollup of the whole turn (one row, `modelCalls: 24`) stamped when the
-    // turn ends, while the unified log records each inference on its own. Row
-    // matching on (session, timestamp, total) therefore never pairs them, and
-    // the merge became additive: on a real ~/.grok the two sources summed to
-    // 736,368,151 tokens for 371,195,209 of activity, session by session
-    // identical on both sides. See missuo/tokens#54.
-    //
-    // So a session the unified log covers is taken from the unified log from
-    // its first unified row onwards. Legacy rows stamped before that row are
-    // history the unified log never saw and are kept, which is what a
-    // partially migrated session needs. Sessions the unified log does not
-    // mention keep all of their legacy rows. No span is ever counted twice; a
-    // turn that straddles the moment logging began is taken from the unified
-    // side alone and may undercount, which is the safe direction.
-    let mut unified_start: HashMap<String, i64> = HashMap::new();
-    for message in messages
-        .iter()
-        .filter(|message| is_unified_log_message(message))
-    {
-        unified_start
-            .entry(message.session_id.clone())
-            .and_modify(|start| *start = (*start).min(message.timestamp))
-            .or_insert(message.timestamp);
+    let mut keep = vec![true; messages.len()];
+
+    if has_unified {
+        if has_agent_host {
+            let unified_coverage = unified_turn_coverage(&messages);
+            let mut consumed_ah = vec![false; messages.len()];
+            let mut in_complete_unified_turn = vec![false; messages.len()];
+            for turns in unified_coverage.by_session.values() {
+                for (_, rows) in turns {
+                    for &row in rows {
+                        in_complete_unified_turn[row] = true;
+                    }
+                }
+            }
+            let mut clipped_activity: HashMap<(String, i64, i64), Vec<usize>> = HashMap::new();
+            for (index, message) in messages.iter().enumerate().filter(|(idx, message)| {
+                is_unified_log_message(message) && !in_complete_unified_turn[*idx]
+            }) {
+                clipped_activity
+                    .entry((
+                        message.session_id.clone(),
+                        message.timestamp,
+                        message.tokens.total(),
+                    ))
+                    .or_default()
+                    .push(index);
+            }
+
+            let mut ah_order: Vec<usize> = (0..ah_units.len()).collect();
+            ah_order.sort_by(|&a, &b| {
+                let ua = &ah_units[a];
+                let ub = &ah_units[b];
+                let ka = messages[ua.rows[0]].dedup_key.as_deref().unwrap_or("");
+                let kb = messages[ub.rows[0]].dedup_key.as_deref().unwrap_or("");
+                (ua.kind, ua.timestamp, ka).cmp(&(ub.kind, ub.timestamp, kb))
+            });
+
+            let mut ah_unit_covered = vec![false; ah_units.len()];
+            // Unified rows that replace a single-model agent-host unit take
+            // that model when the log itself could not attribute one (for
+            // example in a session that switched models between turns).
+            let mut model_carryover: Vec<(Vec<usize>, String)> = Vec::new();
+
+            // Pass 1a: match per-turn agent-host units against complete unified
+            // turns first so single-call exact-timestamp fallbacks cannot steal
+            // sub-calls from a multi-call unified turn.
+            for &unit_idx in &ah_order {
+                let unit = &ah_units[unit_idx];
+                if unit.kind != AgentHostUnitKind::Turn {
+                    continue;
+                }
+                let session_id = &messages[unit.rows[0]].session_id;
+                let aggregate_key = aggregate_coverage_key(session_id, &unit.tokens, unit.calls);
+                let covering_rows = if unit.started_only {
+                    claim_unified_turn_at_or_after(
+                        unified_coverage.by_aggregate.get(&aggregate_key),
+                        &messages,
+                        &mut consumed_ah,
+                        unit.timestamp,
+                    )
+                } else {
+                    claim_unified_turn(
+                        unified_coverage.by_aggregate.get(&aggregate_key),
+                        &messages,
+                        &mut consumed_ah,
+                        Some(unit.timestamp),
+                    )
+                };
+                if let Some(rows) = covering_rows {
+                    ah_unit_covered[unit_idx] = true;
+                    for &row in &unit.rows {
+                        keep[row] = false;
+                    }
+                    if let Some(model) = agent_host_unit_known_model(&messages, unit) {
+                        model_carryover.push((rows, model));
+                    }
+                }
+            }
+
+            // Pass 1b: match remaining single-call agent-host turns against
+            // clipped mid-turn unified rows (never stealing sub-calls from a
+            // complete unified turn).
+            for &unit_idx in &ah_order {
+                if ah_unit_covered[unit_idx] {
+                    continue;
+                }
+                let unit = &ah_units[unit_idx];
+                if unit.kind != AgentHostUnitKind::Turn || unit.rows.len() != 1 || unit.calls != 1 {
+                    continue;
+                }
+                let session_id = &messages[unit.rows[0]].session_id;
+                let key = (session_id.clone(), unit.timestamp, unit.tokens.total());
+                if let Some(row) = claim_compatible_unified_row(
+                    clipped_activity.get(&key),
+                    &messages,
+                    &mut consumed_ah,
+                    &unit.tokens,
+                    agent_host_unit_model(&messages, unit),
+                ) {
+                    ah_unit_covered[unit_idx] = true;
+                    keep[unit.rows[0]] = false;
+                    if let Some(model) = agent_host_unit_known_model(&messages, unit) {
+                        model_carryover.push((vec![row], model));
+                    }
+                }
+            }
+
+            // Pass 1c: match session-level rollups (`:session:` / `:session-gap`)
+            // against remaining unconsumed unified turns: one exactly matching
+            // turn, or all remaining session turns summing to it exactly.
+            // Otherwise the turns that fit inside the rollup are covered by
+            // it, and only the uncovered remainder of the rollup is kept.
+            for &unit_idx in &ah_order {
+                let unit = &ah_units[unit_idx];
+                if !matches!(
+                    unit.kind,
+                    AgentHostUnitKind::Session | AgentHostUnitKind::SessionGap
+                ) {
+                    continue;
+                }
+                let session_id = messages[unit.rows[0]].session_id.clone();
+                let max_ts = unit.rollup_cutoff();
+                let aggregate_key = aggregate_coverage_key(&session_id, &unit.tokens, unit.calls);
+                let exact_rows = claim_unified_turn(
+                    unified_coverage.by_aggregate.get(&aggregate_key),
+                    &messages,
+                    &mut consumed_ah,
+                    max_ts,
+                )
+                .or_else(|| {
+                    claim_unified_session_turns(
+                        &unified_coverage.by_session,
+                        &messages,
+                        &session_id,
+                        &mut consumed_ah,
+                        &unit.tokens,
+                        unit.calls,
+                        max_ts,
+                    )
+                });
+                if let Some(rows) = exact_rows {
+                    for &row in &unit.rows {
+                        keep[row] = false;
+                    }
+                    if let Some(model) = agent_host_unit_known_model(&messages, unit) {
+                        model_carryover.push((rows, model));
+                    }
+                    continue;
+                }
+
+                let claimed = claim_unified_session_turns_within(
+                    &unified_coverage.by_session,
+                    &messages,
+                    &session_id,
+                    &mut consumed_ah,
+                    &unit.tokens,
+                    unit.calls,
+                    max_ts,
+                );
+                if claimed.is_empty() {
+                    continue;
+                }
+                let rollup_rows = unit.rows.clone();
+                let known_model = agent_host_unit_known_model(&messages, unit);
+                let claimed_calls = claimed.len();
+                shrink_agent_host_rollup(&mut messages, &rollup_rows, &claimed, &mut keep);
+                if let Some(model) = known_model {
+                    model_carryover.push((claimed, model));
+                }
+
+                // Keep the shrunken unit current for legacy deduplication.
+                let remaining_rows: Vec<usize> =
+                    rollup_rows.into_iter().filter(|&row| keep[row]).collect();
+                if remaining_rows.is_empty() {
+                    continue;
+                }
+                let mut tokens = TokenBreakdown::default();
+                for &row in &remaining_rows {
+                    tokens.add_assign_saturating(&messages[row].tokens);
+                }
+                let unit = &mut ah_units[unit_idx];
+                unit.rows = remaining_rows;
+                unit.tokens = tokens;
+                unit.calls = unit.calls.saturating_sub(claimed_calls).max(1);
+            }
+
+            for (rows, model_id) in model_carryover {
+                for row in rows {
+                    let message = &mut messages[row];
+                    if message.model_id == UNKNOWN_MODEL && !message.model_attribution_conflicted {
+                        message.model_id = model_id.clone();
+                    }
+                }
+            }
+        }
+
+        if has_legacy {
+            // Fork (missuo/tokens): one representation per span of a session.
+            //
+            // Grok does not stop writing `updates.jsonl` once it starts writing
+            // `logs/unified.jsonl`; it writes both. A legacy `turn_completed` row is a
+            // rollup of the whole turn (one row, `modelCalls: 24`) stamped when the
+            // turn ends, while the unified log records each inference on its own. Row
+            // matching on (session, timestamp, total) therefore never pairs them, and
+            // the merge became additive: on a real ~/.grok the two sources summed to
+            // 736,368,151 tokens for 371,195,209 of activity, session by session
+            // identical on both sides. See missuo/tokens#54.
+            //
+            // So a session the unified log covers is taken from the unified log from
+            // its first unified row onwards. Legacy rows stamped before that row are
+            // history the unified log never saw and are kept, which is what a
+            // partially migrated session needs. Sessions the unified log does not
+            // mention keep all of their legacy rows. No span is ever counted twice; a
+            // turn that straddles the moment logging began is taken from the unified
+            // side alone and may undercount, which is the safe direction.
+            let mut unified_start: HashMap<&str, i64> = HashMap::new();
+            for message in messages
+                .iter()
+                .filter(|message| is_unified_log_message(message))
+            {
+                unified_start
+                    .entry(message.session_id.as_str())
+                    .and_modify(|start| *start = (*start).min(message.timestamp))
+                    .or_insert(message.timestamp);
+            }
+
+            for (index, message) in messages.iter().enumerate() {
+                if is_unified_log_message(message) || is_agent_host_usage_message(message) {
+                    continue;
+                }
+                if let Some(&start) = unified_start.get(message.session_id.as_str()) {
+                    if message.timestamp >= start {
+                        keep[index] = false;
+                    }
+                }
+            }
+        }
     }
 
-    messages.retain(|message| {
-        if is_unified_log_message(message) {
-            return true;
-        }
-        match unified_start.get(&message.session_id) {
-            Some(start) => message.timestamp < *start,
-            None => true,
-        }
-    });
+    if has_agent_host && has_legacy {
+        deduplicate_legacy_against_agent_host(&mut messages, &ah_units, &mut keep);
+    }
+
     messages
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(message, keep)| keep.then_some(message))
+        .collect()
+}
+
+fn consume_count<K: Eq + std::hash::Hash>(counts: &mut HashMap<K, usize>, key: &K) -> bool {
+    counts.get_mut(key).is_some_and(|count| {
+        if *count == 0 {
+            false
+        } else {
+            *count -= 1;
+            true
+        }
+    })
+}
+
+fn agent_host_turn_key(message: &UnifiedMessage) -> Option<(&str, bool)> {
+    let rest = parse_agent_host_key(message)?.canonical_suffix;
+    let (after_segment, started_only) = if let Some(s) = rest.strip_prefix(":turn:") {
+        (s, false)
+    } else {
+        (rest.strip_prefix(":turn-started:")?, true)
+    };
+    let turn_key = after_segment
+        .strip_suffix(message.model_id.as_str())?
+        .strip_suffix(':')?;
+    Some((turn_key, started_only))
+}
+
+fn is_agent_host_session_rollup(message: &UnifiedMessage) -> bool {
+    parse_agent_host_key(message).is_some_and(|parts| {
+        parts.canonical_suffix.starts_with(":session:")
+            || parts.canonical_suffix.starts_with(":session-unbounded:")
+    })
+}
+
+fn is_agent_host_session_gap(message: &UnifiedMessage) -> bool {
+    parse_agent_host_key(message).is_some_and(|parts| {
+        matches!(
+            parts.canonical_suffix,
+            ":session-gap" | ":session-gap-unbounded"
+        )
+    })
+}
+
+fn is_agent_host_unbounded_rollup(message: &UnifiedMessage) -> bool {
+    parse_agent_host_key(message).is_some_and(|parts| {
+        parts.canonical_suffix.starts_with(":session-unbounded:")
+            || parts.canonical_suffix == ":session-gap-unbounded"
+    })
+}
+
+fn models_compatible(left: &str, right: &str) -> bool {
+    left == right || left == UNKNOWN_MODEL || right == UNKNOWN_MODEL
 }
 
 fn is_unified_log_message(message: &UnifiedMessage) -> bool {
@@ -1576,6 +2757,36 @@ fn is_unified_log_message(message: &UnifiedMessage) -> bool {
         .dedup_key
         .as_deref()
         .is_some_and(|key| key.starts_with(UNIFIED_LOG_DEDUP_PREFIX))
+}
+
+/// A legacy `updates.jsonl` row built from a `turn_completed` usage record,
+/// as opposed to one reconstructed from cumulative token counters.
+fn is_legacy_usage_message(message: &UnifiedMessage) -> bool {
+    message.dedup_key.as_deref().is_some_and(|key| {
+        key.starts_with("grok:") && (key.contains(":usage:") || key.contains(":prompt:"))
+    })
+}
+
+fn is_agent_host_usage_message(message: &UnifiedMessage) -> bool {
+    message
+        .dedup_key
+        .as_deref()
+        .is_some_and(|key| key.starts_with(AGENT_HOST_USAGE_DEDUP_PREFIX))
+}
+
+fn is_legacy_fallback_message(message: &UnifiedMessage) -> bool {
+    let Some(key) = message.dedup_key.as_deref() else {
+        return false;
+    };
+    key.starts_with("grok:") && !key.contains(":usage:") && !key.ends_with(":signals")
+}
+
+/// A legacy row reconstructed from cumulative token counters, which only a
+/// timestamp can pair with an agent-host turn. Prompt-keyed rows are usage
+/// records with a full breakdown, so the agent-host lane matches them by token
+/// signature instead and never drops one just for sharing a timestamp.
+fn is_legacy_counter_fallback_message(message: &UnifiedMessage) -> bool {
+    is_legacy_fallback_message(message) && !is_legacy_usage_message(message)
 }
 
 fn unified_log_process_start_pid(value: &Value) -> Option<i64> {
@@ -3087,5 +4298,637 @@ mod tests {
             messages[0].workspace_label.as_deref(),
             Some("agent-host-proj")
         );
+    }
+
+    fn write_legacy_fixture_for_session(
+        session_id: &str,
+        updates_jsonl: &str,
+    ) -> (tempfile::TempDir, PathBuf) {
+        let temp = tempfile::TempDir::new().unwrap();
+        let session_dir = temp
+            .path()
+            .join(".grok")
+            .join("sessions")
+            .join("%2Ftmp%2Fproject")
+            .join(session_id);
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let updates_path = session_dir.join("updates.jsonl");
+        std::fs::write(&updates_path, updates_jsonl).unwrap();
+        (temp, updates_path)
+    }
+
+    fn three_source_permutations(
+        legacy: &[UnifiedMessage],
+        agent_host: &[UnifiedMessage],
+        unified: &[UnifiedMessage],
+    ) -> Vec<Vec<UnifiedMessage>> {
+        let sources = [legacy, agent_host, unified];
+        let orders = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        orders
+            .into_iter()
+            .map(|order| {
+                let mut combined = Vec::new();
+                for idx in order {
+                    combined.extend(sources[idx].iter().cloned());
+                }
+                combined
+            })
+            .collect()
+    }
+
+    #[test]
+    fn selector_deduplicates_three_sources_single_call_with_differing_timestamps() {
+        let (_temp_ah, usage_path) = write_agent_host_fixture(
+            "three-source-single",
+            r#"{"sessionId":"three-source-single","updatedAt":"2026-12-04T13:00:01.250Z","session":{"inputTokens":40460,"outputTokens":1777,"cachedReadTokens":16256,"reasoningTokens":1252,"totalTokens":42237,"modelCalls":1,"primaryModelId":"grok-4.7"},"turns":[{"turnNumber":1,"endedAt":"2026-12-04T13:00:01.250Z","turnId":"t1","inputTokens":40460,"outputTokens":1777,"cachedReadTokens":16256,"reasoningTokens":1252,"totalTokens":42237,"modelCalls":1,"primaryModelId":"grok-4.7"}]}"#,
+            None,
+            None,
+        );
+        let (_temp_u, unified_path) = write_unified_fixture(
+            r#"{"ts":"2026-12-04T13:00:00.000Z","pid":9,"sid":"three-source-single","msg":"shell.turn.inference_done","ctx":{"loop_index":1,"prompt_tokens":40460,"cached_prompt_tokens":16256,"completion_tokens":1777,"reasoning_tokens":1252}}"#,
+        );
+        let (_temp_leg_after, updates_after_path) = write_legacy_fixture_for_session(
+            "three-source-single",
+            r#"{"method":"session/update","params":{"sessionId":"three-source-single","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":40460,"outputTokens":1777,"cachedReadTokens":16256,"reasoningTokens":1252,"totalTokens":42237,"modelCalls":1}},"_meta":{"agentTimestampMs":1796389202500,"modelId":"grok-4.7"}}}"#,
+        );
+        let (_temp_leg_before, updates_before_path) = write_legacy_fixture_for_session(
+            "three-source-single",
+            r#"{"method":"session/update","params":{"sessionId":"three-source-single","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":40460,"outputTokens":1777,"cachedReadTokens":16256,"reasoningTokens":1252,"totalTokens":42237,"modelCalls":1}},"_meta":{"agentTimestampMs":1796389200800,"modelId":"grok-4.7"}}}"#,
+        );
+
+        let expected_tokens = TokenBreakdown {
+            input: 24_204,
+            output: 525,
+            cache_read: 16_256,
+            cache_write: 0,
+            reasoning: 1_252,
+        };
+
+        let ah_msgs = parse_grok_file(&usage_path);
+        let unified_msgs = parse_grok_file(&unified_path);
+
+        for updates_path in [&updates_after_path, &updates_before_path] {
+            let legacy_msgs = parse_grok_file(updates_path);
+
+            for perm in three_source_permutations(&legacy_msgs, &ah_msgs, &unified_msgs) {
+                let selected = prefer_unified_log_messages(perm);
+                assert_eq!(selected.len(), 1);
+                assert!(is_unified_log_message(&selected[0]));
+                assert_eq!(selected[0].model_id, "grok-4.7");
+                assert_eq!(selected[0].tokens, expected_tokens);
+                assert_eq!(selected[0].message_count, 1);
+            }
+
+            let mut without_unified = legacy_msgs;
+            without_unified.extend(ah_msgs.clone());
+            let selected_ah = prefer_unified_log_messages(without_unified);
+            assert_eq!(selected_ah.len(), 1);
+            assert!(is_agent_host_usage_message(&selected_ah[0]));
+            assert_eq!(selected_ah[0].tokens, expected_tokens);
+            assert_eq!(selected_ah[0].message_count, 1);
+        }
+    }
+
+    #[test]
+    fn selector_deduplicates_multi_call_turn_and_keeps_agent_host_remainder() {
+        let (_temp_ah, usage_path) = write_agent_host_fixture(
+            "multi-call-partial",
+            r#"{"sessionId":"multi-call-partial","updatedAt":"2026-12-04T13:05:00Z","session":{"inputTokens":950,"outputTokens":100,"cachedReadTokens":150,"reasoningTokens":20,"totalTokens":1050,"modelCalls":4,"primaryModelId":"grok-4.7"},"turns":[{"turnNumber":1,"endedAt":"2026-12-04T13:00:05Z","turnId":"t-covered","inputTokens":350,"outputTokens":40,"cachedReadTokens":50,"reasoningTokens":10,"totalTokens":390,"modelCalls":2,"primaryModelId":"grok-4.7"},{"turnNumber":2,"endedAt":"2026-12-04T13:05:00Z","turnId":"t-remainder","inputTokens":600,"outputTokens":60,"cachedReadTokens":100,"reasoningTokens":10,"totalTokens":660,"modelCalls":2,"primaryModelId":"grok-4.7"}]}"#,
+            None,
+            None,
+        );
+        let (_temp_legacy, updates_path) = write_legacy_fixture_for_session(
+            "multi-call-partial",
+            r#"{"method":"session/update","params":{"sessionId":"multi-call-partial","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":350,"outputTokens":40,"cachedReadTokens":50,"reasoningTokens":10,"totalTokens":390,"modelCalls":2}},"_meta":{"agentTimestampMs":1796389208000,"modelId":"grok-4.7"}}}"#,
+        );
+        // Partial unified log: covers only Turn 1 (2 calls), leaving Turn 2 only in agent-host.
+        let (_temp_u, unified_path) = write_unified_fixture(concat!(
+            r#"{"ts":"2026-12-04T13:00:01Z","pid":11,"sid":"multi-call-partial","msg":"shell.turn.inference_done","ctx":{"loop_index":1,"prompt_tokens":120,"cached_prompt_tokens":20,"completion_tokens":14,"reasoning_tokens":4}}"#,
+            "\n",
+            r#"{"ts":"2026-12-04T13:00:03Z","pid":11,"sid":"multi-call-partial","msg":"shell.turn.inference_done","ctx":{"loop_index":2,"prompt_tokens":230,"cached_prompt_tokens":30,"completion_tokens":26,"reasoning_tokens":6}}"#,
+        ));
+
+        let legacy_msgs = parse_grok_file(&updates_path);
+        let ah_msgs = parse_grok_file(&usage_path);
+        let unified_msgs = parse_grok_file(&unified_path);
+
+        for perm in three_source_permutations(&legacy_msgs, &ah_msgs, &unified_msgs) {
+            let selected = prefer_unified_log_messages(perm);
+            assert_eq!(selected.len(), 3);
+            assert_eq!(selected.iter().map(|m| m.tokens.total()).sum::<i64>(), 1050);
+            assert_eq!(selected.iter().map(|m| m.message_count).sum::<i32>(), 2);
+            let remainder = selected
+                .iter()
+                .find(|m| is_agent_host_usage_message(m))
+                .expect("uncovered agent-host turn kept");
+            assert_eq!(remainder.tokens.total(), 660);
+            assert_eq!(remainder.message_count, 1);
+            assert!(selected
+                .iter()
+                .filter(|m| is_unified_log_message(m))
+                .all(|m| m.model_id == "grok-4.7"));
+        }
+    }
+
+    #[test]
+    fn selector_gives_covering_unified_rows_the_model_of_a_single_model_agent_host_turn() {
+        // Multi-model session where unified log could not attribute models.
+        let (_temp_ah, usage_path) = write_agent_host_fixture(
+            "sess-switch",
+            r#"{"sessionId":"sess-switch","updatedAt":"2026-12-04T13:05:00Z","turns":[{"turnNumber":1,"endedAt":"2026-12-04T13:00:05Z","turnId":"t1","inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"},{"turnNumber":2,"endedAt":"2026-12-04T13:02:05Z","turnId":"t2","inputTokens":200,"outputTokens":20,"totalTokens":220,"modelCalls":1,"primaryModelId":"grok-4.8"}]}"#,
+            None,
+            None,
+        );
+        let (_temp_u, unified_path) = write_unified_fixture(concat!(
+            r#"{"ts":"2026-12-04T13:00:01Z","pid":11,"sid":"sess-switch","msg":"shell.turn.inference_done","ctx":{"loop_index":1,"prompt_tokens":100,"completion_tokens":10}}"#,
+            "\n",
+            r#"{"ts":"2026-12-04T13:02:01Z","pid":11,"sid":"sess-switch","msg":"shell.turn.inference_done","ctx":{"loop_index":1,"prompt_tokens":200,"completion_tokens":20}}"#,
+        ));
+
+        let mut combined = parse_grok_file(&usage_path);
+        combined.extend(parse_grok_file(&unified_path));
+        let selected = prefer_unified_log_messages(combined);
+        assert_eq!(selected.len(), 2);
+        assert!(selected.iter().all(is_unified_log_message));
+        let first = selected.iter().find(|m| m.tokens.total() == 110).unwrap();
+        let second = selected.iter().find(|m| m.tokens.total() == 220).unwrap();
+        assert_eq!(first.model_id, "grok-4.7");
+        assert_eq!(second.model_id, "grok-4.8");
+    }
+
+    #[test]
+    fn selector_deduplicates_multi_model_agent_host_turn_against_unified() {
+        let (_temp_ah, usage_path) = write_agent_host_fixture(
+            "sess-mm",
+            r#"{"sessionId":"sess-mm","updatedAt":"2026-12-04T13:00:10Z","turns":[{"turnId":"t1","endedAt":"2026-12-04T13:00:10Z","inputTokens":300,"outputTokens":30,"totalTokens":330,"modelCalls":2,"modelUsage":{"grok-4.7":{"inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1},"grok-4.8":{"inputTokens":200,"outputTokens":20,"totalTokens":220,"modelCalls":1}}}]}"#,
+            None,
+            None,
+        );
+        let (_temp_u, unified_path) = write_unified_fixture(concat!(
+            r#"{"ts":"2026-12-04T13:00:01Z","pid":11,"sid":"sess-mm","msg":"shell.turn.inference_done","ctx":{"loop_index":1,"prompt_tokens":100,"completion_tokens":10}}"#,
+            "\n",
+            r#"{"ts":"2026-12-04T13:00:05Z","pid":11,"sid":"sess-mm","msg":"shell.turn.inference_done","ctx":{"loop_index":2,"prompt_tokens":200,"completion_tokens":20}}"#,
+        ));
+
+        let mut combined = parse_grok_file(&usage_path);
+        combined.extend(parse_grok_file(&unified_path));
+        let selected = prefer_unified_log_messages(combined);
+        assert_eq!(selected.len(), 2);
+        assert!(selected.iter().all(is_unified_log_message));
+        assert_eq!(selected.iter().map(|m| m.tokens.total()).sum::<i64>(), 330);
+    }
+
+    #[test]
+    fn selector_started_only_turn_claims_earliest_unified_turn_after_started_at() {
+        let (_temp_ah, usage_path) = write_agent_host_fixture(
+            "sess-started",
+            r#"{"sessionId":"sess-started","turns":[{"turnId":"t-live","startedAt":"2026-12-04T13:05:00Z","inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"}]}"#,
+            None,
+            None,
+        );
+        let (_temp_u, unified_path) = write_unified_fixture(concat!(
+            r#"{"ts":"2026-12-04T13:00:00Z","pid":11,"sid":"sess-started","msg":"shell.turn.inference_done","ctx":{"loop_index":1,"prompt_tokens":100,"completion_tokens":10}}"#,
+            "\n",
+            r#"{"ts":"2026-12-04T13:05:02Z","pid":11,"sid":"sess-started","msg":"shell.turn.inference_done","ctx":{"loop_index":1,"prompt_tokens":100,"completion_tokens":10}}"#,
+        ));
+
+        let mut combined = parse_grok_file(&usage_path);
+        combined.extend(parse_grok_file(&unified_path));
+        let selected = prefer_unified_log_messages(combined);
+        assert_eq!(selected.len(), 2);
+        assert!(selected.iter().all(is_unified_log_message));
+    }
+
+    #[test]
+    fn selector_single_call_fallback_only_claims_clipped_rows_not_multi_call_subcalls() {
+        // Unified has a complete 2-call turn where call 1 happens to match a separate
+        // single-call AH turn's tokens and timestamp: Pass 1b must NOT steal call 1.
+        let mut u1 = test_message("sess-clip", "grok-unified:sess-clip:1");
+        u1.timestamp = 1_700_000_000_000;
+        u1.is_turn_start = true;
+        u1.message_count = 1;
+        u1.tokens.input = 100;
+
+        let mut u2 = test_message("sess-clip", "grok-unified:sess-clip:2");
+        u2.timestamp = 1_700_000_001_000;
+        u2.is_turn_start = false;
+        u2.message_count = 0;
+        u2.tokens.input = 200;
+
+        let mut ah = test_message(
+            "sess-clip",
+            "grok-agent-host:sess-clip:ah;c=1:turn:id:t-other:grok-build",
+        );
+        ah.timestamp = 1_700_000_000_000;
+        ah.tokens.input = 100;
+
+        let selected = prefer_unified_log_messages(vec![u1, u2, ah]);
+        assert_eq!(selected.len(), 3);
+        assert_eq!(selected.iter().map(|m| m.tokens.total()).sum::<i64>(), 400);
+
+        // Now a clipped mid-turn unified row (is_turn_start = false before any turn start):
+        let mut clipped = test_message("sess-clip2", "grok-unified:sess-clip2:clipped");
+        clipped.timestamp = 1_700_000_000_000;
+        clipped.is_turn_start = false;
+        clipped.message_count = 0;
+        clipped.tokens.input = 100;
+
+        let mut ah_clip = test_message(
+            "sess-clip2",
+            "grok-agent-host:sess-clip2:ah;c=1:turn:id:t1:grok-build",
+        );
+        ah_clip.timestamp = 1_700_000_000_000;
+        ah_clip.tokens.input = 100;
+
+        let selected_clip = prefer_unified_log_messages(vec![clipped, ah_clip]);
+        assert_eq!(selected_clip.len(), 1);
+        assert!(is_unified_log_message(&selected_clip[0]));
+    }
+
+    #[test]
+    fn selector_keeps_only_the_uncovered_remainder_of_session_rollups_against_unified() {
+        // Session rollup (turns: []) covers Turn 1 (110 tokens) + Turn 2 (220 tokens) = 330.
+        // Unified log only has Turn 1 (110 tokens). Keep unified Turn 1 + shrunken rollup (220).
+        let (_temp_ah, usage_path) = write_agent_host_fixture(
+            "sess-rollup-u",
+            r#"{"sessionId":"sess-rollup-u","updatedAt":"2026-12-04T13:10:00Z","session":{"inputTokens":300,"outputTokens":30,"cachedReadTokens":60,"reasoningTokens":6,"totalTokens":330,"modelCalls":3,"turnCount":2,"primaryModelId":"grok-4.7"},"turns":[]}"#,
+            None,
+            None,
+        );
+        let (_temp_u, unified_path) = write_unified_fixture(
+            r#"{"ts":"2026-12-04T13:05:00Z","pid":11,"sid":"sess-rollup-u","msg":"shell.turn.inference_done","ctx":{"loop_index":1,"prompt_tokens":100,"cached_prompt_tokens":20,"completion_tokens":10,"reasoning_tokens":2}}"#,
+        );
+
+        let mut combined = parse_grok_file(&usage_path);
+        combined.extend(parse_grok_file(&unified_path));
+        let selected = prefer_unified_log_messages(combined);
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected.iter().map(|m| m.tokens.total()).sum::<i64>(), 330);
+        assert_eq!(selected.iter().map(|m| m.message_count).sum::<i32>(), 2);
+        let ah_rem = selected
+            .iter()
+            .find(|m| is_agent_host_usage_message(m))
+            .unwrap();
+        assert_eq!(ah_rem.tokens.input, 160);
+        assert_eq!(ah_rem.tokens.cache_read, 40);
+        assert_eq!(ah_rem.tokens.output, 16);
+        assert_eq!(ah_rem.tokens.reasoning, 4);
+        assert_eq!(ah_rem.message_count, 1);
+
+        // Bounded rollup at updatedAt 13:02 must NOT absorb a later unified turn at 13:05.
+        let (_temp_ah_old, old_usage_path) = write_agent_host_fixture(
+            "sess-rollup-cutoff",
+            r#"{"sessionId":"sess-rollup-cutoff","updatedAt":"2026-12-04T13:02:00Z","session":{"inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"turnCount":1,"primaryModelId":"grok-4.7"},"turns":[]}"#,
+            None,
+            None,
+        );
+        let (_temp_u_late, late_unified_path) = write_unified_fixture(
+            r#"{"ts":"2026-12-04T13:05:00Z","pid":11,"sid":"sess-rollup-cutoff","msg":"shell.turn.inference_done","ctx":{"loop_index":1,"prompt_tokens":100,"completion_tokens":10}}"#,
+        );
+        let mut cutoff_combined = parse_grok_file(&old_usage_path);
+        cutoff_combined.extend(parse_grok_file(&late_unified_path));
+        let selected_cutoff = prefer_unified_log_messages(cutoff_combined);
+        assert_eq!(selected_cutoff.len(), 2);
+        assert_eq!(
+            selected_cutoff
+                .iter()
+                .map(|m| m.tokens.total())
+                .sum::<i64>(),
+            220
+        );
+    }
+
+    #[test]
+    fn selector_keeps_only_the_uncovered_remainder_of_session_rollups_against_legacy() {
+        // Exact match of 2 legacy turns drops coarse AH rollup and keeps per-turn legacy rows.
+        let (_temp_ah, usage_path) = write_agent_host_fixture(
+            "sess-rollup-leg",
+            r#"{"sessionId":"sess-rollup-leg","updatedAt":"2026-12-04T13:10:00Z","session":{"inputTokens":300,"outputTokens":30,"totalTokens":330,"modelCalls":2,"turnCount":2,"primaryModelId":"grok-4.7"},"turns":[]}"#,
+            None,
+            None,
+        );
+        let (_temp_leg, updates_path) = write_legacy_fixture_for_session(
+            "sess-rollup-leg",
+            concat!(
+                r#"{"method":"session/update","params":{"sessionId":"sess-rollup-leg","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":100,"outputTokens":10,"totalTokens":110}},"_meta":{"agentTimestampMs":1796389500000,"modelId":"grok-4.7"}}}"#,
+                "\n",
+                r#"{"method":"session/update","params":{"sessionId":"sess-rollup-leg","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":200,"outputTokens":20,"totalTokens":220}},"_meta":{"agentTimestampMs":1796389600000,"modelId":"grok-4.7"}}}"#,
+            ),
+        );
+        let mut exact_combined = parse_grok_file(&usage_path);
+        exact_combined.extend(parse_grok_file(&updates_path));
+        let exact_selected = prefer_unified_log_messages(exact_combined);
+        assert_eq!(exact_selected.len(), 2);
+        assert!(exact_selected.iter().all(is_legacy_usage_message));
+        assert_eq!(
+            exact_selected.iter().map(|m| m.tokens.total()).sum::<i64>(),
+            330
+        );
+
+        // Partial legacy coverage shrinks AH rollup to uncovered remainder (220).
+        let (_temp_leg_part, part_updates_path) = write_legacy_fixture_for_session(
+            "sess-rollup-leg",
+            r#"{"method":"session/update","params":{"sessionId":"sess-rollup-leg","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":100,"outputTokens":10,"totalTokens":110}},"_meta":{"agentTimestampMs":1796389500000,"modelId":"grok-4.7"}}}"#,
+        );
+        let mut part_combined = parse_grok_file(&usage_path);
+        part_combined.extend(parse_grok_file(&part_updates_path));
+        let part_selected = prefer_unified_log_messages(part_combined);
+        assert_eq!(part_selected.len(), 2);
+        assert_eq!(
+            part_selected.iter().map(|m| m.tokens.total()).sum::<i64>(),
+            330
+        );
+        assert_eq!(
+            part_selected.iter().map(|m| m.message_count).sum::<i32>(),
+            2
+        );
+        let rem = part_selected
+            .iter()
+            .find(|m| is_agent_host_usage_message(m))
+            .unwrap();
+        assert_eq!(rem.tokens.total(), 220);
+        assert_eq!(rem.message_count, 1);
+    }
+
+    #[test]
+    fn selector_partial_migration_across_all_three_sources_loses_nothing_and_never_double_counts() {
+        // Turn 1 (13:00:00): legacy + agent-host (before unified logging started)
+        // Turn 2 (13:05:00): unified (2 calls) + legacy + agent-host
+        // Turn 3 (13:10:00): agent-host only (after unified stopped emitting inference_done)
+        let (_temp_ah, usage_path) = write_agent_host_fixture(
+            "sess-migrate",
+            r#"{"sessionId":"sess-migrate","updatedAt":"2026-12-04T13:10:05Z","turns":[
+                {"turnNumber":1,"endedAt":"2026-12-04T13:00:05Z","turnId":"t1","inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"},
+                {"turnNumber":2,"endedAt":"2026-12-04T13:05:05Z","turnId":"t2","inputTokens":300,"outputTokens":30,"totalTokens":330,"modelCalls":2,"primaryModelId":"grok-4.7"},
+                {"turnNumber":3,"endedAt":"2026-12-04T13:10:05Z","turnId":"t3","inputTokens":400,"outputTokens":40,"totalTokens":440,"modelCalls":2,"primaryModelId":"grok-4.7"}
+            ]}"#,
+            None,
+            None,
+        );
+        let (_temp_leg, updates_path) = write_legacy_fixture_for_session(
+            "sess-migrate",
+            concat!(
+                r#"{"method":"session/update","params":{"sessionId":"sess-migrate","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":100,"outputTokens":10,"totalTokens":110}},"_meta":{"agentTimestampMs":1796389206000,"modelId":"grok-4.7"}}}"#,
+                "\n",
+                r#"{"method":"session/update","params":{"sessionId":"sess-migrate","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":300,"outputTokens":30,"totalTokens":330}},"_meta":{"agentTimestampMs":1796389506000,"modelId":"grok-4.7"}}}"#,
+            ),
+        );
+        let (_temp_u, unified_path) = write_unified_fixture(concat!(
+            r#"{"ts":"2026-12-04T13:05:01Z","pid":11,"sid":"sess-migrate","msg":"shell.turn.inference_done","ctx":{"loop_index":1,"prompt_tokens":120,"completion_tokens":12}}"#,
+            "\n",
+            r#"{"ts":"2026-12-04T13:05:03Z","pid":11,"sid":"sess-migrate","msg":"shell.turn.inference_done","ctx":{"loop_index":2,"prompt_tokens":180,"completion_tokens":18}}"#,
+        ));
+
+        let legacy = parse_grok_file(&updates_path);
+        let ah = parse_grok_file(&usage_path);
+        let unified = parse_grok_file(&unified_path);
+
+        for perm in three_source_permutations(&legacy, &ah, &unified) {
+            let selected = prefer_unified_log_messages(perm);
+            assert_eq!(selected.len(), 4); // Turn 1 (AH), Turn 2 (2 unified rows), Turn 3 (AH)
+            assert_eq!(selected.iter().map(|m| m.tokens.total()).sum::<i64>(), 880);
+            assert_eq!(selected.iter().map(|m| m.message_count).sum::<i32>(), 3);
+            assert_eq!(
+                selected
+                    .iter()
+                    .filter(|m| is_unified_log_message(m))
+                    .count(),
+                2
+            );
+            assert_eq!(
+                selected
+                    .iter()
+                    .filter(|m| is_agent_host_usage_message(m))
+                    .count(),
+                2
+            );
+            assert_eq!(
+                selected
+                    .iter()
+                    .filter(|m| is_legacy_usage_message(m))
+                    .count(),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn selector_preserves_fork_span_rule_for_sessions_without_agent_host() {
+        // Session A has ONLY legacy + unified (no agent-host); Session B has agent-host.
+        // Session A must follow missuo/tokens#54 span selection identically: keep legacy
+        // before unified_start, drop legacy at/after unified_start even if tokens differ.
+        let mut a_old_legacy = test_message("sess-a", "grok:sess-a:usage:0:old");
+        a_old_legacy.timestamp = 1_700_000_000_000;
+        a_old_legacy.tokens.input = 50;
+
+        let mut a_after_legacy = test_message("sess-a", "grok:sess-a:usage:1:after");
+        a_after_legacy.timestamp = 1_700_000_010_000;
+        a_after_legacy.tokens.input = 999; // differs from unified total, still dropped by span rule
+
+        let mut a_unified = test_message("sess-a", "grok-unified:sess-a:1");
+        a_unified.timestamp = 1_700_000_005_000;
+        a_unified.tokens.input = 30;
+
+        let mut b_ah = test_message(
+            "sess-b",
+            "grok-agent-host:sess-b:ah;c=1:turn:id:t1:grok-build",
+        );
+        b_ah.timestamp = 1_700_000_005_000;
+        b_ah.tokens.input = 70;
+
+        let selected =
+            prefer_unified_log_messages(vec![a_old_legacy, a_after_legacy, a_unified, b_ah]);
+        let sess_a: Vec<_> = selected
+            .iter()
+            .filter(|m| m.session_id == "sess-a")
+            .collect();
+        assert_eq!(sess_a.len(), 2);
+        assert_eq!(sess_a.iter().map(|m| m.tokens.total()).sum::<i64>(), 80);
+        assert!(sess_a
+            .iter()
+            .any(|m| m.dedup_key.as_deref() == Some("grok:sess-a:usage:0:old")));
+        assert!(sess_a.iter().any(|m| is_unified_log_message(m)));
+
+        let sess_b: Vec<_> = selected
+            .iter()
+            .filter(|m| m.session_id == "sess-b")
+            .collect();
+        assert_eq!(sess_b.len(), 1);
+        assert_eq!(sess_b[0].tokens.total(), 70);
+    }
+
+    #[test]
+    fn select_latest_agent_host_snapshots_picks_newest_and_prefers_per_turn_on_tie() {
+        let (_t1, old_path) = write_agent_host_fixture(
+            "s-snap",
+            r#"{"sessionId":"s-snap","updatedAt":"2026-12-04T13:02:00Z","session":{"inputTokens":40,"outputTokens":4,"totalTokens":44,"modelCalls":1,"primaryModelId":"grok-4.7"},"turns":[{"turnId":"t1","startedAt":"2026-12-04T13:00:00Z","inputTokens":40,"outputTokens":4,"totalTokens":44,"modelCalls":1,"primaryModelId":"grok-4.7"}]}"#,
+            None,
+            None,
+        );
+        let (_t2, live_path) = write_agent_host_fixture(
+            "s-snap",
+            r#"{"sessionId":"s-snap","updatedAt":"2026-12-04T13:05:00Z","session":{"inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"},"turns":[{"turnId":"t1","endedAt":"2026-12-04T13:05:00Z","inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"}]}"#,
+            None,
+            None,
+        );
+        let selected = select_latest_agent_host_snapshots(vec![
+            parse_grok_file(&old_path),
+            parse_grok_file(&live_path),
+        ]);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].tokens.total(), 110);
+
+        // Equal tokens & updatedAt: prefer per-turn breakdown over session-gap backup.
+        let (_t3, gap_path) = write_agent_host_fixture(
+            "s-tie",
+            r#"{"sessionId":"s-tie","updatedAt":"2026-12-04T14:02:00Z","session":{"inputTokens":300,"outputTokens":30,"totalTokens":330,"modelCalls":3,"primaryModelId":"grok-4.7"},"turns":[{"turnId":"t1","endedAt":"2026-12-04T14:00:00Z","inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"}]}"#,
+            None,
+            None,
+        );
+        let (_t4, turns_path) = write_agent_host_fixture(
+            "s-tie",
+            r#"{"sessionId":"s-tie","updatedAt":"2026-12-04T14:02:00Z","session":{"inputTokens":300,"outputTokens":30,"totalTokens":330,"modelCalls":3,"primaryModelId":"grok-4.7"},"turns":[{"turnId":"t1","endedAt":"2026-12-04T14:00:00Z","inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"},{"turnId":"t2","endedAt":"2026-12-04T14:02:00Z","inputTokens":200,"outputTokens":20,"totalTokens":220,"modelCalls":2,"primaryModelId":"grok-4.7"}]}"#,
+            None,
+            None,
+        );
+        let selected_tie = select_latest_agent_host_snapshots(vec![
+            parse_grok_file(&gap_path),
+            parse_grok_file(&turns_path),
+        ]);
+        assert_eq!(selected_tie.len(), 2);
+        assert!(selected_tie.iter().all(|m| !is_agent_host_session_gap(m)));
+
+        // Equal tokens & turn timestamp: newer explicit updatedAt wins (e.g. updated metadata).
+        let (_t5, older_meta_path) = write_agent_host_fixture(
+            "s-clock",
+            r#"{"sessionId":"s-clock","updatedAt":"2026-12-04T15:01:00Z","turns":[{"turnId":"t1","endedAt":"2026-12-04T15:00:00Z","inputTokens":100,"totalTokens":100,"modelCalls":1}]}"#,
+            None,
+            None,
+        );
+        let (_t6, newer_meta_path) = write_agent_host_fixture(
+            "s-clock",
+            r#"{"sessionId":"s-clock","updatedAt":"2026-12-04T15:02:00Z","turns":[{"turnId":"t1","endedAt":"2026-12-04T15:00:00Z","inputTokens":100,"totalTokens":100,"modelCalls":1,"primaryModelId":"grok-4.7"}]}"#,
+            None,
+            None,
+        );
+        let selected_clock = select_latest_agent_host_snapshots(vec![
+            parse_grok_file(&older_meta_path),
+            parse_grok_file(&newer_meta_path),
+        ]);
+        assert_eq!(selected_clock.len(), 1);
+        assert_eq!(selected_clock[0].model_id, "grok-4.7");
+    }
+
+    #[test]
+    fn deduplicate_grok_messages_merges_mirrored_copies_by_completeness() {
+        let mut stale = test_message("s-m", "grok:s-m:usage:0:p1");
+        stale.model_id = UNKNOWN_MODEL.to_string();
+        stale.tokens.input = 100;
+        stale.workspace_key = None;
+
+        let mut rich = test_message("s-m", "grok:s-m:usage:0:p1");
+        rich.model_id = "grok-4.7".to_string();
+        rich.tokens.input = 200;
+        rich.set_workspace(Some("/tmp/proj".to_string()), Some("proj".to_string()));
+
+        let deduped = deduplicate_grok_messages(vec![stale.clone(), rich.clone()]);
+        assert_eq!(deduped.len(), 1);
+        assert_eq!(deduped[0].tokens.input, 200);
+        assert_eq!(deduped[0].model_id, "grok-4.7");
+        assert_eq!(deduped[0].workspace_key.as_deref(), Some("/tmp/proj"));
+
+        let deduped_rev = deduplicate_grok_messages(vec![rich, stale]);
+        assert_eq!(deduped_rev.len(), 1);
+        assert_eq!(deduped_rev[0].tokens.input, 200);
+        assert_eq!(deduped_rev[0].model_id, "grok-4.7");
+    }
+
+    #[test]
+    fn selector_pairs_legacy_records_with_same_model_agent_host_turns_first() {
+        let mut ah_a = test_message(
+            "sess-pair",
+            "grok-agent-host:sess-pair:ah;c=1:turn:id:t1:grok-4.7",
+        );
+        ah_a.model_id = "grok-4.7".to_string();
+        ah_a.timestamp = 1_700_000_000_000;
+        ah_a.tokens.input = 100;
+
+        let mut ah_b = test_message(
+            "sess-pair",
+            "grok-agent-host:sess-pair:ah;c=1:turn:id:t2:grok-4.8",
+        );
+        ah_b.model_id = "grok-4.8".to_string();
+        ah_b.timestamp = 1_700_000_010_000;
+        ah_b.tokens.input = 100;
+
+        // Legacy record is closer in clock to ah_a, but carries grok-4.8 -> must match ah_b.
+        let mut leg = test_message("sess-pair", "grok:sess-pair:usage:0:p1");
+        leg.model_id = "grok-4.8".to_string();
+        leg.timestamp = 1_700_000_001_000;
+        leg.tokens.input = 100;
+
+        let selected = prefer_unified_log_messages(vec![ah_a, ah_b, leg]);
+        assert_eq!(selected.len(), 2);
+        assert!(selected.iter().all(is_agent_host_usage_message));
+        assert_eq!(selected.iter().map(|m| m.tokens.total()).sum::<i64>(), 200);
+    }
+
+    #[test]
+    fn selector_keeps_later_exact_legacy_turn_beside_earlier_snapshot_rollup() {
+        let (_temp_ah, usage_path) = write_agent_host_fixture(
+            "sess-late-leg",
+            r#"{"sessionId":"sess-late-leg","updatedAt":"2026-12-04T13:02:00Z","session":{"inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"turnCount":1,"primaryModelId":"grok-4.7"},"turns":[]}"#,
+            None,
+            None,
+        );
+        // Legacy turn happened at 13:05:00 (after snapshot updatedAt 13:02:00).
+        let (_temp_leg, updates_path) = write_legacy_fixture_for_session(
+            "sess-late-leg",
+            r#"{"method":"session/update","params":{"sessionId":"sess-late-leg","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":100,"outputTokens":10,"totalTokens":110}},"_meta":{"agentTimestampMs":1796389500000,"modelId":"grok-4.7"}}}"#,
+        );
+
+        let mut combined = parse_grok_file(&usage_path);
+        combined.extend(parse_grok_file(&updates_path));
+        let selected = prefer_unified_log_messages(combined);
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected.iter().map(|m| m.tokens.total()).sum::<i64>(), 220);
+    }
+
+    #[test]
+    fn selector_shrinks_multi_model_session_rollup_preserving_remaining_model() {
+        // Multi-model session rollup (grok-4.7: 110 tokens, grok-4.8: 220 tokens).
+        // Unified log covers grok-4.7 completely; grok-4.8 must remain with message_count >= 1.
+        let (_temp_ah, usage_path) = write_agent_host_fixture(
+            "sess-mm-rollup",
+            r#"{"sessionId":"sess-mm-rollup","updatedAt":"2026-12-04T13:10:00Z","session":{"inputTokens":300,"outputTokens":30,"totalTokens":330,"modelCalls":2,"turnCount":2,"modelUsage":{"grok-4.7":{"inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1},"grok-4.8":{"inputTokens":200,"outputTokens":20,"totalTokens":220,"modelCalls":1}}},"turns":[]}"#,
+            None,
+            None,
+        );
+        let (_temp_u, unified_path) = write_unified_fixture(concat!(
+            r#"{"ts":"2026-12-04T13:04:00Z","pid":11,"sid":"sess-mm-rollup","msg":"model changed","ctx":{"model":"grok-4.7"}}"#,
+            "\n",
+            r#"{"ts":"2026-12-04T13:05:00Z","pid":11,"sid":"sess-mm-rollup","msg":"shell.turn.inference_done","ctx":{"loop_index":1,"prompt_tokens":100,"completion_tokens":10}}"#,
+        ));
+
+        let mut combined = parse_grok_file(&usage_path);
+        combined.extend(parse_grok_file(&unified_path));
+        let selected = prefer_unified_log_messages(combined);
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected.iter().map(|m| m.tokens.total()).sum::<i64>(), 330);
+        assert_eq!(selected.iter().map(|m| m.message_count).sum::<i32>(), 2);
+        let rem = selected
+            .iter()
+            .find(|m| is_agent_host_usage_message(m))
+            .unwrap();
+        assert_eq!(rem.model_id, "grok-4.8");
+        assert_eq!(rem.tokens.total(), 220);
+        assert_eq!(rem.message_count, 1);
     }
 }
