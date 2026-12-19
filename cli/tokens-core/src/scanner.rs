@@ -999,12 +999,174 @@ fn legacy_trae_cli_env_cache_session_root(home_dir: &str) -> Option<PathBuf> {
     }
 }
 
+/// Lody data-directory candidates for this scan.
+///
+/// Lody selects `~/.lody` for the cloud installation profile and `~/.lody-oss`
+/// for the local profile, and `LODY_DATA_DIR` replaces either when set. Scan
+/// every existing candidate so historical sessions in the other profile are not
+/// hidden by the current launch environment; duplicate roots are collapsed by
+/// the scanner's canonical path deduplication. `--home` / `use_env_roots=false`
+/// ignores `LODY_DATA_DIR` and derives both defaults from the supplied home.
+fn lody_data_roots(home_dir: &str, use_env_roots: bool) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if use_env_roots {
+        if let Ok(raw) = std::env::var("LODY_DATA_DIR") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                roots.push(PathBuf::from(trimmed));
+            }
+        }
+    }
+    for relative in [".lody", ".lody-oss"] {
+        roots.push(PathBuf::from(join_native(home_dir, relative)));
+    }
+    roots
+}
+
+fn lody_child_directories(root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    dirs.sort_unstable();
+    dirs
+}
+
+fn push_lody_path_if_dir(paths: &mut Vec<(ClientId, PathBuf)>, client_id: ClientId, path: PathBuf) {
+    if path.is_dir() {
+        paths.push((client_id, path));
+    }
+}
+
+/// Discover session roots under Lody's isolated agent homes.
+///
+/// Lody launches Magpie-routed agents and managed account-profile agents with
+/// per-profile homes instead of the default client directories:
+///
+/// - `<data>/magpie/<gateway-hash>/codex/{sessions,archived_sessions}`
+/// - `<data>/magpie/<gateway-hash>/pi/sessions`
+/// - `<data>/magpie/<gateway-hash>/kimi/sessions`
+/// - `<data>/magpie/<gateway-hash>/grok/sessions`
+/// - `<data>/codex-profiles/<profile-id>/home/{sessions,archived_sessions}`
+/// - `<data>/agent-profiles/claude/<profile-id>/home/{projects,transcripts}`
+/// - `<data>/agent-profiles/grok/<profile-id>/home/sessions`
+fn discover_lody_scan_paths(
+    home_dir: &str,
+    enabled: &HashSet<ClientId>,
+    use_env_roots: bool,
+) -> Vec<(ClientId, PathBuf)> {
+    let wants_claude = enabled.contains(&ClientId::Claude);
+    let wants_codex = enabled.contains(&ClientId::Codex);
+    let wants_grok = enabled.contains(&ClientId::Grok);
+    let wants_kimi = enabled.contains(&ClientId::Kimi);
+    let wants_pi = enabled.contains(&ClientId::Pi);
+    if !(wants_claude || wants_codex || wants_grok || wants_kimi || wants_pi) {
+        return Vec::new();
+    }
+
+    let mut paths = Vec::new();
+    for data_root in lody_data_roots(home_dir, use_env_roots) {
+        for profile in lody_child_directories(&data_root.join("magpie")) {
+            if wants_codex {
+                push_lody_path_if_dir(
+                    &mut paths,
+                    ClientId::Codex,
+                    profile.join("codex").join("sessions"),
+                );
+                push_lody_path_if_dir(
+                    &mut paths,
+                    ClientId::Codex,
+                    profile.join("codex").join("archived_sessions"),
+                );
+            }
+            if wants_pi {
+                push_lody_path_if_dir(
+                    &mut paths,
+                    ClientId::Pi,
+                    profile.join("pi").join("sessions"),
+                );
+            }
+            if wants_kimi {
+                push_lody_path_if_dir(
+                    &mut paths,
+                    ClientId::Kimi,
+                    profile.join("kimi").join("sessions"),
+                );
+            }
+            if wants_grok {
+                push_lody_path_if_dir(
+                    &mut paths,
+                    ClientId::Grok,
+                    profile.join("grok").join("sessions"),
+                );
+            }
+        }
+
+        if wants_codex {
+            for profile in lody_child_directories(&data_root.join("codex-profiles")) {
+                let home = profile.join("home");
+                push_lody_path_if_dir(&mut paths, ClientId::Codex, home.join("sessions"));
+                push_lody_path_if_dir(&mut paths, ClientId::Codex, home.join("archived_sessions"));
+            }
+        }
+
+        for agent_type_dir in lody_child_directories(&data_root.join("agent-profiles")) {
+            let Some(agent_type) = agent_type_dir.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            match agent_type {
+                "claude" if wants_claude => {
+                    for profile in lody_child_directories(&agent_type_dir) {
+                        let home = profile.join("home");
+                        push_lody_path_if_dir(&mut paths, ClientId::Claude, home.join("projects"));
+                        push_lody_path_if_dir(
+                            &mut paths,
+                            ClientId::Claude,
+                            home.join("transcripts"),
+                        );
+                    }
+                }
+                "grok" if wants_grok => {
+                    for profile in lody_child_directories(&agent_type_dir) {
+                        push_lody_path_if_dir(
+                            &mut paths,
+                            ClientId::Grok,
+                            profile.join("home").join("sessions"),
+                        );
+                    }
+                }
+                "codex" if wants_codex => {
+                    for profile in lody_child_directories(&agent_type_dir) {
+                        let home = profile.join("home");
+                        push_lody_path_if_dir(&mut paths, ClientId::Codex, home.join("sessions"));
+                        push_lody_path_if_dir(
+                            &mut paths,
+                            ClientId::Codex,
+                            home.join("archived_sessions"),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    paths.sort_unstable_by(|a, b| a.0.as_str().cmp(b.0.as_str()).then_with(|| a.1.cmp(&b.1)));
+    paths.dedup();
+    paths
+}
+
 pub fn built_in_extra_scan_paths_for(
     home_dir: &str,
     enabled: &HashSet<ClientId>,
     use_env_roots: bool,
 ) -> Vec<(ClientId, PathBuf)> {
     let mut paths = crate::paseo::discover_scan_paths(Path::new(home_dir), enabled, use_env_roots);
+    paths.extend(discover_lody_scan_paths(home_dir, enabled, use_env_roots));
     paths.extend(crate::cindy::discover_scan_paths(
         home_dir,
         enabled,
@@ -2511,7 +2673,11 @@ fn scan_all_clients_with_env_strategy_inner(
             built_in_codex_roots.push(path);
             continue;
         }
-        push_unique_scan_task(&mut tasks, &mut seen_scan_roots, client_id, path);
+        if client_id == ClientId::Grok {
+            push_grok_dual_source_scan_tasks(&mut tasks, &mut seen_scan_roots, &path);
+        } else {
+            push_unique_scan_task(&mut tasks, &mut seen_scan_roots, client_id, path);
+        }
     }
 
     if enabled.contains(&ClientId::TraeCli) {
@@ -10291,5 +10457,193 @@ mod tests {
             false,
         );
         assert_eq!(result.get(ClientId::AntigravityCli), &vec![db]);
+    }
+
+    fn write_lody_session_file(path: &Path) -> PathBuf {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        File::create(path).unwrap();
+        path.canonicalize().unwrap()
+    }
+
+    fn canonical_file_set(paths: &[PathBuf]) -> HashSet<PathBuf> {
+        paths
+            .iter()
+            .map(|path| path.canonicalize().unwrap())
+            .collect()
+    }
+
+    #[test]
+    #[serial]
+    fn test_lody_isolated_agent_homes_are_scanned_without_env_roots() {
+        let mut env =
+            EnvGuard::capture(&["LODY_DATA_DIR", "TOKENS_EXTRA_DIRS", "TOKENS_HEADLESS_DIR"]);
+        env.remove("LODY_DATA_DIR");
+        env.remove("TOKENS_EXTRA_DIRS");
+        env.remove("TOKENS_HEADLESS_DIR");
+
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().join("home");
+        let lody = home.join(".lody");
+        let lody_oss = home.join(".lody-oss");
+        let magpie = lody.join("magpie").join("eba96daec9d7342cb5ce96ae");
+        let magpie_oss = lody_oss.join("magpie").join("0123456789abcdef01234567");
+
+        let expected_codex = vec![
+            write_lody_session_file(&magpie.join("codex/sessions/2026/12/19/rollout-magpie.jsonl")),
+            write_lody_session_file(
+                &magpie.join("codex/archived_sessions/rollout-archived.jsonl.zst"),
+            ),
+            write_lody_session_file(
+                &magpie_oss.join("codex/sessions/2026/12/19/rollout-oss.jsonl"),
+            ),
+            write_lody_session_file(
+                &lody
+                    .join("codex-profiles/11111111-1111-4111-8111-111111111111")
+                    .join("home/sessions/rollout-profile.jsonl"),
+            ),
+            write_lody_session_file(
+                &lody
+                    .join("codex-profiles/11111111-1111-4111-8111-111111111111")
+                    .join("home/archived_sessions/rollout-profile-archived.jsonl"),
+            ),
+        ];
+        let expected_pi = vec![
+            write_lody_session_file(&magpie.join("pi/sessions/--cwd--/pi.jsonl")),
+            write_lody_session_file(&magpie_oss.join("pi/sessions/--cwd--/pi-oss.jsonl")),
+        ];
+        let expected_kimi = vec![write_lody_session_file(
+            &magpie.join("kimi/sessions/workspace/session/agents/main/wire.jsonl"),
+        )];
+        let grok_profile = lody
+            .join("agent-profiles/grok/22222222-2222-4222-8222-222222222222")
+            .join("home");
+        let expected_grok = vec![
+            write_lody_session_file(&magpie.join("grok/sessions/ws/session/updates.jsonl")),
+            write_lody_session_file(&magpie.join("grok/logs/unified.jsonl")),
+            write_lody_session_file(&grok_profile.join("sessions/ws/session/updates.jsonl")),
+            write_lody_session_file(&grok_profile.join("logs/unified.jsonl")),
+        ];
+        let claude_profile = lody
+            .join("agent-profiles/claude/33333333-3333-4333-8333-333333333333")
+            .join("home");
+        let expected_claude = vec![
+            write_lody_session_file(&claude_profile.join("projects/ws/session.jsonl")),
+            write_lody_session_file(&claude_profile.join("transcripts/transcript.jsonl")),
+        ];
+
+        let result = scan_all_clients_with_env_strategy(
+            home.to_str().unwrap(),
+            &[
+                "claude".to_string(),
+                "codex".to_string(),
+                "grok".to_string(),
+                "kimi".to_string(),
+                "pi".to_string(),
+            ],
+            false,
+        );
+
+        assert_eq!(
+            canonical_file_set(result.get(ClientId::Codex)),
+            canonical_file_set(&expected_codex),
+            "Lody Magpie and managed Codex profile sessions/archives must be discovered"
+        );
+        assert_eq!(
+            canonical_file_set(result.get(ClientId::Pi)),
+            canonical_file_set(&expected_pi),
+            "Lody Magpie Pi sessions across both installation profiles must be discovered"
+        );
+        assert_eq!(
+            canonical_file_set(result.get(ClientId::Kimi)),
+            canonical_file_set(&expected_kimi),
+            "Lody Magpie Kimi sessions must be discovered"
+        );
+        assert_eq!(
+            canonical_file_set(result.get(ClientId::Grok)),
+            canonical_file_set(&expected_grok),
+            "Lody Magpie and managed Grok sessions plus unified logs must be discovered"
+        );
+        assert_eq!(
+            canonical_file_set(result.get(ClientId::Claude)),
+            canonical_file_set(&expected_claude),
+            "Lody managed Claude projects and transcripts must be discovered"
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn test_lody_data_dir_override_only_applies_with_env_roots_and_dedups() {
+        let mut env = EnvGuard::capture(&[
+            "LODY_DATA_DIR",
+            "KIMI_CODE_HOME",
+            "TOKENS_EXTRA_DIRS",
+            "TOKENS_HEADLESS_DIR",
+        ]);
+        env.remove("KIMI_CODE_HOME");
+        env.remove("TOKENS_EXTRA_DIRS");
+        env.remove("TOKENS_HEADLESS_DIR");
+
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().join("home");
+        let default_lody = home.join(".lody");
+        let custom = dir.path().join("custom-lody");
+        let wire = "sessions/workspace/session/agents/main/wire.jsonl";
+        let default_session =
+            write_lody_session_file(&default_lody.join("magpie/key/kimi").join(wire));
+        let custom_session = write_lody_session_file(&custom.join("magpie/key/kimi").join(wire));
+        // Codex files under the override must stay out of a Kimi-only scan.
+        write_lody_session_file(&custom.join("magpie/key/codex/sessions/ignored.jsonl"));
+        env.set("LODY_DATA_DIR", custom.to_str().unwrap());
+
+        let with_env =
+            scan_all_clients_with_env_strategy(home.to_str().unwrap(), &["kimi".to_string()], true);
+        assert_eq!(
+            canonical_file_set(with_env.get(ClientId::Kimi)),
+            HashSet::from([default_session.clone(), custom_session.clone()]),
+            "LODY_DATA_DIR must add its sessions without hiding the default installation"
+        );
+
+        let without_env = scan_all_clients_with_env_strategy(
+            home.to_str().unwrap(),
+            &["kimi".to_string()],
+            false,
+        );
+        assert_eq!(
+            canonical_file_set(without_env.get(ClientId::Kimi)),
+            HashSet::from([default_session.clone()]),
+            "use_env_roots=false must ignore LODY_DATA_DIR"
+        );
+
+        // Blank override is unset, and a missing override directory is skipped
+        // without losing the default profile.
+        env.set("LODY_DATA_DIR", "   ");
+        let blank =
+            scan_all_clients_with_env_strategy(home.to_str().unwrap(), &["kimi".to_string()], true);
+        assert_eq!(
+            canonical_file_set(blank.get(ClientId::Kimi)),
+            HashSet::from([default_session.clone()]),
+            "blank LODY_DATA_DIR must fall back to default profiles"
+        );
+        env.set(
+            "LODY_DATA_DIR",
+            dir.path().join("missing-lody").to_str().unwrap(),
+        );
+        let missing =
+            scan_all_clients_with_env_strategy(home.to_str().unwrap(), &["kimi".to_string()], true);
+        assert_eq!(
+            canonical_file_set(missing.get(ClientId::Kimi)),
+            HashSet::from([default_session.clone()]),
+            "a missing LODY_DATA_DIR must not break default discovery"
+        );
+
+        // An override that aliases the default root must not duplicate files.
+        env.set("LODY_DATA_DIR", default_lody.to_str().unwrap());
+        let aliased =
+            scan_all_clients_with_env_strategy(home.to_str().unwrap(), &["kimi".to_string()], true);
+        assert_eq!(
+            canonical_file_set(aliased.get(ClientId::Kimi)),
+            HashSet::from([default_session]),
+            "duplicate Lody roots must be deduplicated"
+        );
     }
 }
