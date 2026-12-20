@@ -1228,6 +1228,17 @@ define_clients!(
         headless: false,
         parse_local: true,
         submit_default: true
+    },
+    RaycastAgents = 63 => {
+        id: "raycast-agents",
+        display: "Raycast Agents",
+        logo: Some("https://raw.githubusercontent.com/missuo/tokens/main/.github/assets/client-raycast-agents.png"),
+        root: PathRoot::Home,
+        relative: "Library/Application Support/com.raycast.agents",
+        pattern: "agents.db",
+        headless: false,
+        parse_local: true,
+        submit_default: true
     }
 );
 
@@ -1379,8 +1390,8 @@ mod tests {
     #[test]
     fn test_client_id_count() {
         // 53 upstream clients plus this fork's Craft Agent, Qoder, kwwk,
-        // TRAE CLI, ARTEX, Factory Cloud, Devin Cloud, Mizar, Freehand, and Vibe.
-        assert_eq!(ClientId::COUNT, 63);
+        // TRAE CLI, ARTEX, Factory Cloud, Devin Cloud, Mizar, Freehand, Vibe and Raycast Agents.
+        assert_eq!(ClientId::COUNT, 64);
     }
 
     #[test]

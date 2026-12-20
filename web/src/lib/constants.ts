@@ -97,6 +97,7 @@ export const SOURCE_DISPLAY_NAMES: Record<ClientType, string> = {
   mizar: "Mizar",
   freehand: "Freehand",
   vibe: "Mistral Vibe",
+  "raycast-agents": "Raycast Agents",
 };
 
 // Client logos, served from this deployment rather than hotlinked.
@@ -182,6 +183,7 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   mizar: `${GITHUB_CDN_BASE}/client-mizar.svg`,
   freehand: `${GITHUB_CDN_BASE}/client-freehand.svg`,
   vibe: `${GITHUB_CDN_BASE}/client-generic.svg`,
+  "raycast-agents": `${GITHUB_CDN_BASE}/client-raycast-agents.png`,
 };
 
 export const SOURCE_COLORS: Record<ClientType, string> = {
@@ -250,6 +252,7 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
   mizar: "#3B5CF6",
   freehand: "#FF8A2A",
   vibe: "#FA520F",
+  "raycast-agents": "#E63946",
 };
 
 /**
@@ -320,6 +323,7 @@ export const SUPPORTED_CLIENTS: readonly ClientType[] = [
   "trae-cli",
   "unsloth",
   "vibe",
+  "raycast-agents",
   "warp",
   "workbuddy",
   "zcode",

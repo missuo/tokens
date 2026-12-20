@@ -58,6 +58,7 @@ pub mod pi;
 pub mod prime_agent;
 pub mod qoder;
 pub mod qwen;
+pub mod raycast_agents;
 pub mod reasonix;
 pub mod roocode;
 pub mod senpi;

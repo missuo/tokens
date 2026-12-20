@@ -138,7 +138,7 @@ Tokens automatically detects these clients once they have written sessions.
 | <img src=".github/assets/client-paseo.svg" width="16" height="16" alt="" /> Paseo | <img src=".github/assets/client-generic.svg" width="16" height="16" alt="" /> Qoder | <img src=".github/assets/client-trae.png" width="16" height="16" alt="" /> Trae | <img src=".github/assets/client-kwwk.png" width="16" height="16" alt="" /> kwwk |
 | <img src=".github/assets/client-warp.png" width="16" height="16" alt="" /> Warp | <img src=".github/assets/client-workbuddy.png" width="16" height="16" alt="" /> WorkBuddy | <img src=".github/assets/client-zcode.png" width="16" height="16" alt="" /> ZCode | <img src=".github/assets/client-zed.webp" width="16" height="16" alt="" /> Zed Agent |
 | <img src=".github/assets/client-trae.png" width="16" height="16" alt="" /> TRAE CLI | <img src=".github/assets/client-cindy.png" width="16" height="16" alt="" /> Cindy | <img src=".github/assets/client-generic.svg" width="16" height="16" alt="" /> Gajae Code | <img src=".github/assets/client-mizar.svg" width="16" height="16" alt="" /> Mizar |
-| <img src=".github/assets/client-freehand.svg" width="16" height="16" alt="" /> Freehand | <img src=".github/assets/client-generic.svg" width="16" height="16" alt="" /> Mistral Vibe | | |
+| <img src=".github/assets/client-freehand.svg" width="16" height="16" alt="" /> Freehand | <img src=".github/assets/client-generic.svg" width="16" height="16" alt="" /> Mistral Vibe | <img src=".github/assets/client-raycast-agents.png" width="16" height="16" alt="" /> Raycast Agents | |
 
 <details>
 <summary>Where each one stores its data</summary>
@@ -173,6 +173,7 @@ Tokens automatically detects these clients once they have written sessions.
 | [TRAE CLI](https://docs.trae.cn/cli_get-started-with-trae-cli) | 2.0: `~/.trae/cli/sessions/` and `~/.trae/cli/archived_sessions/` (override with `TRAE_HOME` / `TRAECLI_HOME`); legacy v1 (CoCo): `~/Library/Caches/coco/sessions/`, `~/.cache/coco/sessions/`, `%LOCALAPPDATA%\coco\sessions\` (`traces.jsonl`) |
 | [Antigravity](https://antigravity.google/) | `~/.gemini/antigravity/conversations/*.db`, `~/.gemini/antigravity-insiders/conversations/*.db` (current builds); older builds via `tokens antigravity sync` → `~/.config/tokens/antigravity-cache/sessions/` |
 | ARTEX | Read-only PostgreSQL usage ledger, using the absolute `config.json` path in `TOKENS_ARTEX_CONFIG` and the bundled `pgsql/bin/psql` or a `psql` on `PATH`. Use `tokens submit -c artex --dry-run` to preview the recorded history. |
+| [Raycast Agents](https://www.raycast.com/agents) | macOS: reads only `ai_token_usage` in `~/Library/Application Support/com.raycast.agents/agents.db`. Embedded provider sessions are not additional Codex or Claude usage. Preview with `tokens submit -c raycast-agents --dry-run`. |
 | [OpenClaw](https://openclaw.ai/) | `~/.openclaw/agents/` |
 | [Codebuff](https://codebuff.com/) | `~/.config/manicode/` |
 | [Hermes](https://github.com/NousResearch/hermes-agent) | `$HERMES_HOME/state.db` |

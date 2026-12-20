@@ -3589,6 +3589,12 @@ fn parse_all_messages_streaming<S: MessageSink>(
         workbuddy_fallback_messages,
     ));
 
+    for db in scan_result.get(ClientId::RaycastAgents) {
+        let mut messages = sessions::raycast_agents::parse(db);
+        apply_pricing_to_messages(&mut messages, pricing);
+        all_messages.extend(messages);
+    }
+
     if include_all || flush_context.requested.contains(ClientId::Artex.as_str()) {
         let mut artex_messages = sessions::artex::scan(use_env_roots);
         apply_pricing_to_messages(&mut artex_messages, pricing);
