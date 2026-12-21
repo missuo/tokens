@@ -68,6 +68,7 @@ export const SUPPORTED_CLIENT_TYPES = [
   "mizar",
   "freehand",
   "vibe",
+  "alma",
 ] as const;
 
 export type CcMirrorClientType = `cc-mirror/${string}`;

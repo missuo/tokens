@@ -106,6 +106,7 @@ pub struct ScanResult {
     pub hermes_db: Option<PathBuf>,
     pub goose_db: Option<PathBuf>,
     pub zed_db: Option<PathBuf>,
+    pub alma_db: Option<PathBuf>,
     pub kiro_db: Option<PathBuf>,
     pub crush_dbs: Vec<CrushDbSource>,
     /// ZCode v2 CLI usage database at `~/.zcode/cli/db/db.sqlite`.
@@ -150,6 +151,7 @@ impl Default for ScanResult {
             hermes_db: None,
             goose_db: None,
             zed_db: None,
+            alma_db: None,
             kiro_db: None,
             crush_dbs: Vec::new(),
             zcode_db: None,
@@ -237,6 +239,29 @@ impl ScanResult {
         }
 
         for path in self.get(ClientId::Zed) {
+            push(path);
+        }
+
+        paths
+    }
+
+    /// Return every Alma `chat_threads.db` SQLite database that should be parsed.
+    pub fn alma_db_paths(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+
+        let mut push = |path: &Path| {
+            let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            if seen.insert(key) {
+                paths.push(path.to_path_buf());
+            }
+        };
+
+        if let Some(path) = &self.alma_db {
+            push(path);
+        }
+
+        for path in self.get(ClientId::Alma) {
             push(path);
         }
 
@@ -749,6 +774,7 @@ pub fn scan_directory(root: &str, pattern: &str) -> Vec<PathBuf> {
                 "sessions.db" => file_name == "sessions.db",
                 "state.db" => file_name == "state.db",
                 "threads.db" => file_name == "threads.db",
+                "chat_threads.db" => file_name == "chat_threads.db",
                 // Antigravity CLI conversation databases. `ends_with(".db")`
                 // naturally rejects the `.db-wal`/`.db-shm`/`.db-journal`
                 // sidecars SQLite writes alongside the main file.
@@ -2432,6 +2458,7 @@ fn scan_all_clients_with_env_strategy_inner(
                 | ClientId::PrimeAgent
                 | ClientId::Artex
                 | ClientId::Mizar
+                | ClientId::Alma
         ) {
             continue;
         }
@@ -3138,6 +3165,56 @@ fn scan_all_clients_with_env_strategy_inner(
                 if windows_path.is_file() {
                     result.zed_db = Some(windows_path);
                 }
+            }
+        }
+    }
+
+    if enabled.contains(&ClientId::Alma) {
+        let mut alma_candidates: Vec<PathBuf> = Vec::new();
+        if use_env_roots {
+            if let Ok(raw) = std::env::var("ALMA_DATA_DIR") {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    let expanded = expand_tilde_path_with_home(trimmed, home_dir);
+                    alma_candidates.push(expanded.join("chat_threads.db"));
+                }
+            }
+        }
+        let app_data = PathRoot::AppData.resolve_with_env_strategy(home_dir, use_env_roots);
+        alma_candidates.push(
+            PathBuf::from(&app_data)
+                .join("alma")
+                .join("chat_threads.db"),
+        );
+        // macOS can spell the folder as `Alma` on case-sensitive APFS volumes.
+        #[cfg(target_os = "macos")]
+        alma_candidates.push(
+            PathBuf::from(&app_data)
+                .join("Alma")
+                .join("chat_threads.db"),
+        );
+        // Linux `alma-server` (headless) stores data under `$XDG_DATA_HOME/alma`
+        // (`~/.local/share/alma`) when `ALMA_DATA_DIR` is unset.
+        let xdg_data = PathRoot::XdgData.resolve_with_env_strategy(home_dir, use_env_roots);
+        alma_candidates.push(
+            PathBuf::from(&xdg_data)
+                .join("alma")
+                .join("chat_threads.db"),
+        );
+
+        let mut seen_alma: HashSet<PathBuf> = HashSet::new();
+        for candidate in alma_candidates {
+            if !candidate.is_file() {
+                continue;
+            }
+            let key = std::fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
+            if !seen_alma.insert(key) {
+                continue;
+            }
+            if result.alma_db.is_none() {
+                result.alma_db = Some(candidate);
+            } else {
+                result.get_mut(ClientId::Alma).push(candidate);
             }
         }
     }
