@@ -2946,6 +2946,15 @@ fn parse_all_messages_streaming<S: MessageSink>(
         }
     }
 
+    parse_cached_lane(
+        &scan_result,
+        &mut source_cache,
+        pricing,
+        &mut all_messages,
+        ClientId::Raven,
+        sessions::raven::parse_raven_file,
+    );
+
     // LM Studio local-server logs can retain or repeat the same final response
     // across files. Response IDs provide a stable cross-file dedup key, while
     // the parser marks local inference as an authoritative zero-dollar cost so

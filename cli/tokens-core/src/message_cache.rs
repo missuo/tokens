@@ -1601,6 +1601,7 @@ fn parser_version(client: ClientId) -> u32 {
         // First version of the Freehand session + call-trace parser.
         ClientId::Freehand => 1,
         ClientId::Vibe => 1,
+        ClientId::Raven => 1,
         // TRAE CLI rollouts go through the Codex parser before the
         // `trae_cli` relabel and `token_usage_record` fallback, so a Codex
         // parser bump moves this one too.

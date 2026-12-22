@@ -1229,6 +1229,23 @@ define_clients!(
         headless: false,
         parse_local: true,
         submit_default: true
+    },
+    // Raven (EverMind-AI/Raven) writes per-call usage telemetry to
+    // `${RAVEN_HOME:-~/.raven}/telemetry/usage-YYYY-MM-DD.jsonl`.
+    // See `sessions::raven`.
+    Raven = 63 => {
+        id: "raven",
+        display: "Raven",
+        logo: Some("https://raw.githubusercontent.com/missuo/tokens/main/.github/assets/client-raven.png"),
+        root: PathRoot::EnvVar {
+            var: "RAVEN_HOME",
+            fallback_relative: ".raven",
+        },
+        relative: "telemetry",
+        pattern: "usage-*.jsonl",
+        headless: false,
+        parse_local: true,
+        submit_default: true
     }
 );
 
@@ -1380,8 +1397,9 @@ mod tests {
     #[test]
     fn test_client_id_count() {
         // 53 upstream clients plus this fork's Craft Agent, Qoder, kwwk,
-        // TRAE CLI, ARTEX, Factory Cloud, Devin Cloud, Mizar, Freehand, and Vibe.
-        assert_eq!(ClientId::COUNT, 63);
+        // TRAE CLI, ARTEX, Factory Cloud, Devin Cloud, Mizar, Freehand, Vibe,
+        // and Raven.
+        assert_eq!(ClientId::COUNT, 64);
     }
 
     #[test]
@@ -1429,6 +1447,30 @@ mod tests {
         assert_eq!(
             client.data().resolve_path("/tmp/home"),
             native_join(std::path::Path::new("/custom/freehand"), "sessions")
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn test_raven_client_registered_and_honors_raven_home() {
+        let mut env = EnvGuard::capture(&["RAVEN_HOME"]);
+        env.remove("RAVEN_HOME");
+
+        let client = ClientId::from_str("raven").expect("raven client should be registered");
+        assert_eq!(client.display_name(), "Raven");
+        assert_eq!(client.data().pattern, "usage-*.jsonl");
+        assert!(client.data().parse_local);
+        assert!(client.data().submit_default);
+        assert!(!client.data().headless);
+        assert_eq!(
+            client.data().resolve_path("/tmp/home"),
+            native_join(std::path::Path::new("/tmp/home"), ".raven/telemetry")
+        );
+
+        env.set("RAVEN_HOME", "/custom/raven");
+        assert_eq!(
+            client.data().resolve_path("/tmp/home"),
+            native_join(std::path::Path::new("/custom/raven"), "telemetry")
         );
     }
 
