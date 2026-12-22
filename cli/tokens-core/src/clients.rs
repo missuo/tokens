@@ -1246,6 +1246,34 @@ define_clients!(
         headless: false,
         parse_local: true,
         submit_default: true
+    },
+    RaycastAgents = 64 => {
+        id: "raycast-agents",
+        display: "Raycast Agents",
+        logo: Some("https://raw.githubusercontent.com/missuo/tokens/main/.github/assets/client-raycast-agents.png"),
+        root: PathRoot::Home,
+        relative: "Library/Application Support/com.raycast.agents",
+        pattern: "agents.db",
+        headless: false,
+        parse_local: true,
+        submit_default: true
+    },
+    // Alma (https://alma.now/) stores chat threads and per-call token usage
+    // (`usage_records` and `aux_usage_records`) in a WAL-mode SQLite database
+    // named `chat_threads.db` under its per-user application data directory
+    // (`~/Library/Application Support/alma` on macOS, `%APPDATA%\alma` on
+    // Windows, `$XDG_CONFIG_HOME/alma` on Linux desktop, and `$ALMA_DATA_DIR`
+    // or `$XDG_DATA_HOME/alma` on Linux `alma-server`). See `sessions::alma`.
+    Alma = 65 => {
+        id: "alma",
+        display: "Alma",
+        logo: Some("https://raw.githubusercontent.com/missuo/tokens/main/.github/assets/client-generic.svg"),
+        root: PathRoot::AppData,
+        relative: "alma/chat_threads.db",
+        pattern: "chat_threads.db",
+        headless: false,
+        parse_local: true,
+        submit_default: true
     }
 );
 
@@ -1398,8 +1426,8 @@ mod tests {
     fn test_client_id_count() {
         // 53 upstream clients plus this fork's Craft Agent, Qoder, kwwk,
         // TRAE CLI, ARTEX, Factory Cloud, Devin Cloud, Mizar, Freehand, Vibe,
-        // and Raven.
-        assert_eq!(ClientId::COUNT, 64);
+        // Raven, Raycast Agents and Alma.
+        assert_eq!(ClientId::COUNT, 66);
     }
 
     #[test]
@@ -1472,6 +1500,17 @@ mod tests {
             client.data().resolve_path("/tmp/home"),
             native_join(std::path::Path::new("/custom/raven"), "telemetry")
         );
+    }
+
+    #[test]
+    fn test_alma_client_registered_as_local_sqlite_source() {
+        let client = ClientId::from_str("alma").expect("alma client should be registered");
+        assert_eq!(client.display_name(), "Alma");
+        assert_eq!(client.data().relative_path, "alma/chat_threads.db");
+        assert_eq!(client.data().pattern, "chat_threads.db");
+        assert!(client.data().parse_local);
+        assert!(client.data().submit_default);
+        assert!(!client.data().headless);
     }
 
     #[test]

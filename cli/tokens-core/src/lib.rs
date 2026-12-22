@@ -3349,6 +3349,26 @@ fn parse_all_messages_streaming<S: MessageSink>(
         }
     }
 
+    let mut alma_seen = HashSet::new();
+    for db_path in scan_result.alma_db_paths() {
+        let outcome = load_or_parse_sqlite_source(
+            message_cache::CacheIdentity::for_client(ClientId::Alma),
+            &db_path,
+            &source_cache,
+            pricing,
+            sessions::alma::parse_alma_sqlite,
+        );
+        all_messages.extend(
+            outcome
+                .messages
+                .into_iter()
+                .filter(|message| should_keep_deduped_message(&mut alma_seen, message)),
+        );
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        }
+    }
+
     let kiro_outcomes: Vec<CachedParseOutcome> = scan_result
         .get(ClientId::Kiro)
         .par_iter()
@@ -3651,6 +3671,12 @@ fn parse_all_messages_streaming<S: MessageSink>(
         workbuddy_detailed_messages,
         workbuddy_fallback_messages,
     ));
+
+    for db in scan_result.get(ClientId::RaycastAgents) {
+        let mut messages = sessions::raycast_agents::parse(db);
+        apply_pricing_to_messages(&mut messages, pricing);
+        all_messages.extend(messages);
+    }
 
     if include_all || flush_context.requested.contains(ClientId::Artex.as_str()) {
         let mut artex_messages = sessions::artex::scan(use_env_roots);

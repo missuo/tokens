@@ -78,6 +78,10 @@ test("accepts Devin Cloud as a client", () => {
   expect(validateSubmission(submissionAt("devin-cloud", 1)).valid).toBe(true);
 });
 
+test("accepts Alma as a client", () => {
+  expect(validateSubmission(submissionAt("alma", 1)).valid).toBe(true);
+});
+
 describe("per-client parser revision caps", () => {
   test("caps are pinned per client", () => {
     expect(maxSupportedParserRevision("codex")).toBe(4);

@@ -938,12 +938,15 @@ pub enum ClientFilter {
     #[value(name = "trae-cli")]
     TraeCli,
     Artex,
+    #[value(name = "raycast-agents")]
+    RaycastAgents,
     #[value(name = "devin-cloud")]
     DevinCloud,
     Mizar,
     Freehand,
     Vibe,
     Raven,
+    Alma,
     Synthetic,
 }
 
@@ -1013,11 +1016,13 @@ impl ClientFilter {
             Self::Kwwk => "kwwk",
             Self::TraeCli => "trae-cli",
             Self::Artex => "artex",
+            Self::RaycastAgents => "raycast-agents",
             Self::DevinCloud => "devin-cloud",
             Self::Mizar => "mizar",
             Self::Freehand => "freehand",
             Self::Vibe => "vibe",
             Self::Raven => "raven",
+            Self::Alma => "alma",
             Self::Synthetic => "synthetic",
         }
     }
@@ -1090,11 +1095,13 @@ impl ClientFilter {
             Self::Kwwk => Some(ClientId::Kwwk),
             Self::TraeCli => Some(ClientId::TraeCli),
             Self::Artex => Some(ClientId::Artex),
+            Self::RaycastAgents => Some(ClientId::RaycastAgents),
             Self::DevinCloud => Some(ClientId::DevinCloud),
             Self::Mizar => Some(ClientId::Mizar),
             Self::Freehand => Some(ClientId::Freehand),
             Self::Vibe => Some(ClientId::Vibe),
             Self::Raven => Some(ClientId::Raven),
+            Self::Alma => Some(ClientId::Alma),
             Self::Synthetic => None,
         }
     }
@@ -1163,11 +1170,13 @@ impl ClientFilter {
             ClientId::Kwwk => Self::Kwwk,
             ClientId::TraeCli => Self::TraeCli,
             ClientId::Artex => Self::Artex,
+            ClientId::RaycastAgents => Self::RaycastAgents,
             ClientId::DevinCloud => Self::DevinCloud,
             ClientId::Mizar => Self::Mizar,
             ClientId::Freehand => Self::Freehand,
             ClientId::Vibe => Self::Vibe,
             ClientId::Raven => Self::Raven,
+            ClientId::Alma => Self::Alma,
         }
     }
 
