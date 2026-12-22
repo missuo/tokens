@@ -269,6 +269,16 @@ This does not backfill history, and Qoder versions differ in whether they honour
 it (the IDE ignores it entirely; its SQLite store always has real tokens).
 BYOK/custom-model requests carry real counters regardless.
 
+### Lody
+
+[Lody](https://github.com/zzstar101/lody) launches agents with isolated
+per-profile homes instead of the default client directories. Tokens
+auto-discovers sessions under `~/.lody` and `~/.lody-oss` (and
+`$LODY_DATA_DIR` when set): Magpie gateway profiles for Codex (live and
+archived), Pi, Kimi and Grok, managed Codex profiles, and managed Claude and
+Grok account profiles. DeepSeek Harness sessions remain in the normal
+`~/.dsh/sessions` root and are scanned there.
+
 Clients that expose usage only through an account API need a sync step first —
 `tokens cursor sync`, `tokens antigravity sync`, `tokens trae sync`,
 `tokens warp sync`, `tokens amp sync` — after which they submit like everything
