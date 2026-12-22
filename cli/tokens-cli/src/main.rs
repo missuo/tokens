@@ -947,6 +947,8 @@ pub enum ClientFilter {
     Vibe,
     Raven,
     Alma,
+    #[value(name = "new-api")]
+    NewApi,
     Synthetic,
 }
 
@@ -1023,6 +1025,7 @@ impl ClientFilter {
             Self::Vibe => "vibe",
             Self::Raven => "raven",
             Self::Alma => "alma",
+            Self::NewApi => "new-api",
             Self::Synthetic => "synthetic",
         }
     }
@@ -1102,6 +1105,7 @@ impl ClientFilter {
             Self::Vibe => Some(ClientId::Vibe),
             Self::Raven => Some(ClientId::Raven),
             Self::Alma => Some(ClientId::Alma),
+            Self::NewApi => Some(ClientId::NewApi),
             Self::Synthetic => None,
         }
     }
@@ -1177,6 +1181,7 @@ impl ClientFilter {
             ClientId::Vibe => Self::Vibe,
             ClientId::Raven => Self::Raven,
             ClientId::Alma => Self::Alma,
+            ClientId::NewApi => Self::NewApi,
         }
     }
 
@@ -4720,6 +4725,18 @@ mod client_filter_tests {
         // `--client qoder` must be the CLI spelling, not the enum variant name.
         let parsed = ClientFilter::from_str("qoder", true).expect("clap value");
         assert_eq!(parsed, ClientFilter::Qoder);
+    }
+
+    #[test]
+    fn new_api_is_explicit_submission_opt_in() {
+        assert!(!super::default_submit_clients().contains(&"new-api".to_string()));
+        let filter = ClientFilter::from_filter_str("new-api").expect("new-api filter");
+        assert_eq!(filter, ClientFilter::NewApi);
+        assert_eq!(filter.as_filter_str(), "new-api");
+        assert_eq!(
+            filter.to_client_id().map(|client| client.as_str()),
+            Some("new-api")
+        );
     }
 
     #[test]
