@@ -100,6 +100,7 @@ export const SOURCE_DISPLAY_NAMES: Record<ClientType, string> = {
   raven: "Raven",
   "raycast-agents": "Raycast Agents",
   alma: "Alma",
+  "new-api": "New API",
 };
 
 // Client logos, served from this deployment rather than hotlinked.
@@ -180,7 +181,8 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   // No Qoder brand asset is committed yet; the generic mark keeps the row
   // identifiable without borrowing another product's logo.
   qoder: `${GITHUB_CDN_BASE}/client-generic.svg`,
-  artex: `${GITHUB_CDN_BASE}/client-generic.svg`,
+  // Official app icon, copied unchanged from BaaRai/ARTEX web/src/app/icon.png.
+  artex: `${GITHUB_CDN_BASE}/client-artex.png`,
   kwwk: `${GITHUB_CDN_BASE}/client-kwwk.png`,
   mizar: `${GITHUB_CDN_BASE}/client-mizar.svg`,
   freehand: `${GITHUB_CDN_BASE}/client-freehand.svg`,
@@ -188,6 +190,7 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   raven: `${GITHUB_CDN_BASE}/client-raven.png`,
   "raycast-agents": `${GITHUB_CDN_BASE}/client-raycast-agents.png`,
   alma: `${GITHUB_CDN_BASE}/client-generic.svg`,
+  "new-api": `${GITHUB_CDN_BASE}/client-generic.svg`,
 };
 
 export const SOURCE_COLORS: Record<ClientType, string> = {
@@ -259,6 +262,7 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
   raven: "#7C3AED",
   "raycast-agents": "#E63946",
   alma: "#6D5EF6",
+  "new-api": "#0E7490",
 };
 
 /**
@@ -315,6 +319,7 @@ export const SUPPORTED_CLIENTS: readonly ClientType[] = [
   "micode",
   "mizar",
   "mux",
+  "new-api",
   "omp",
   "openclaw",
   "opencode",
