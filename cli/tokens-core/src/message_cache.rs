@@ -1481,7 +1481,14 @@ fn parser_version(client: ClientId) -> u32 {
         // of stopping at the first one, and usage dedup keys carry the record's
         // file position. Both change the parse of byte-identical input, so
         // cached entries hold truncated and under-deduplicated output (#1031).
-        ClientId::Grok => 7,
+        // v7->v8: add agent-host `usage.json` parsing (encoding modelCalls and
+        // explicit snapshot updatedAt in agent-host dedup keys), clamp inclusive
+        // cache/reasoning subsets, read agent-host session sidecars for
+        // `unified.jsonl` metadata, and fingerprint sibling `updates.jsonl` for
+        // `usage.json`.
+        // v8->v9: retain turn bounds and distinguish sidecar models from
+        // explicit inference models when matching partial unified logs.
+        ClientId::Grok => 9,
         // Droid's cumulative session totals now anchor on the settings file's
         // mtime (floored at providerLockTimestamp) instead of the lock
         // timestamp alone, so a long-running session stops reporting every
@@ -4271,9 +4278,9 @@ mod tests {
     #[test]
     fn test_grok_resilient_line_reader_parser_version_invalidates_v6_entries() {
         // A Grok session file that is never appended to again keeps its
-        // fingerprint forever, so only the version bump discards the truncated
-        // v6 parse and forces a cold reparse.
-        assert_eq!(parser_version(ClientId::Grok), 7);
+        // fingerprint forever, so only the version bump discards stale entries
+        // and forces a cold reparse. v9 adds matching metadata to both sources.
+        assert_eq!(parser_version(ClientId::Grok), 9);
     }
 
     #[test]
@@ -5418,6 +5425,135 @@ mod tests {
         .unwrap();
         let changed_tree = SourceFingerprint::from_grok_path(&unified_path).unwrap();
         assert_ne!(changed_summary, changed_tree);
+
+        let agent_host_dir = dir.path().join(".grok/agent-host/sessions/session-3");
+        std::fs::create_dir_all(&agent_host_dir).unwrap();
+        std::fs::write(
+            agent_host_dir.join("meta.json"),
+            br#"{"workspacePaths":["/tmp/agent-host"]}"#,
+        )
+        .unwrap();
+        let Some(FingerprintStatus::Changed(changed_agent_host)) =
+            SourceFingerprint::check_grok_path_samples_only(&unified_path, Some(&changed_tree))
+        else {
+            panic!("agent-host meta.json creation must invalidate unified.jsonl");
+        };
+
+        // Atomic writes to usage.json inside agent-host/sessions/<id>/ must NOT
+        // spuriously invalidate unified.jsonl (which only reads meta.json & grok-session-model).
+        let tmp_usage = agent_host_dir.join("usage.json.tmp");
+        std::fs::write(
+            &tmp_usage,
+            br#"{"sessionId":"session-3","session":{"inputTokens":10,"outputTokens":2,"totalTokens":12},"turns":[]}"#,
+        )
+        .unwrap();
+        std::fs::rename(&tmp_usage, agent_host_dir.join("usage.json")).unwrap();
+        assert!(matches!(
+            SourceFingerprint::check_grok_path_samples_only(
+                &unified_path,
+                Some(&changed_agent_host),
+            ),
+            Some(FingerprintStatus::Unchanged)
+        ));
+
+        // Writing grok-session-model must invalidate unified.jsonl, even when legacy
+        // `.grok/sessions` does not exist.
+        let no_legacy_dir = TempDir::new().unwrap();
+        let no_legacy_logs = no_legacy_dir.path().join(".grok/logs");
+        let no_legacy_ah = no_legacy_dir
+            .path()
+            .join(".grok/agent-host/sessions/only-ah");
+        std::fs::create_dir_all(&no_legacy_logs).unwrap();
+        std::fs::create_dir_all(&no_legacy_ah).unwrap();
+        let no_legacy_unified = no_legacy_logs.join("unified.jsonl");
+        std::fs::write(&no_legacy_unified, b"{}\n").unwrap();
+        let base_no_legacy = SourceFingerprint::from_grok_path(&no_legacy_unified).unwrap();
+        std::fs::write(no_legacy_ah.join("grok-session-model"), b"grok-4.7\n").unwrap();
+        assert!(matches!(
+            SourceFingerprint::check_grok_path_samples_only(
+                &no_legacy_unified,
+                Some(&base_no_legacy),
+            ),
+            Some(FingerprintStatus::Changed(_))
+        ));
+    }
+
+    #[test]
+    fn test_grok_agent_host_usage_fingerprint_tracks_meta_and_model_sidecars() {
+        let dir = TempDir::new().unwrap();
+        let session_dir = dir.path().join(".grok/agent-host/sessions/session-1");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let usage_path = session_dir.join("usage.json");
+        std::fs::write(
+            &usage_path,
+            br#"{"sessionId":"session-1","session":{"inputTokens":10,"outputTokens":2,"totalTokens":12},"turns":[]}"#,
+        )
+        .unwrap();
+
+        let base = SourceFingerprint::from_grok_path(&usage_path).unwrap();
+        assert!(matches!(
+            SourceFingerprint::check_grok_path_samples_only(&usage_path, Some(&base)),
+            Some(FingerprintStatus::Unchanged)
+        ));
+
+        let meta_path = session_dir.join("meta.json");
+        std::fs::write(&meta_path, br#"{"workspacePaths":["/tmp/project-a"]}"#).unwrap();
+        let Some(FingerprintStatus::Changed(with_meta)) =
+            SourceFingerprint::check_grok_path_samples_only(&usage_path, Some(&base))
+        else {
+            panic!("meta.json creation must invalidate usage.json cache entry");
+        };
+
+        let model_path = session_dir.join("grok-session-model");
+        std::fs::write(&model_path, b"grok-4.7\n").unwrap();
+        let Some(FingerprintStatus::Changed(with_model)) =
+            SourceFingerprint::check_grok_path_samples_only(&usage_path, Some(&with_meta))
+        else {
+            panic!("grok-session-model creation must invalidate usage.json cache entry");
+        };
+
+        std::fs::remove_file(&model_path).unwrap();
+        assert!(matches!(
+            SourceFingerprint::check_grok_path_samples_only(&usage_path, Some(&with_model)),
+            Some(FingerprintStatus::Changed(_))
+        ));
+    }
+
+    #[test]
+    fn test_grok_usage_fingerprint_tracks_sibling_updates_jsonl() {
+        let dir = TempDir::new().unwrap();
+        let session_dir = dir.path().join("standalone-session");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let usage_path = session_dir.join("usage.json");
+        std::fs::write(
+            &usage_path,
+            br#"{"sessionId":"session-1","session":{"inputTokens":10,"outputTokens":2,"totalTokens":12},"turns":[]}"#,
+        )
+        .unwrap();
+
+        let base = SourceFingerprint::from_grok_path(&usage_path).unwrap();
+        assert!(matches!(
+            SourceFingerprint::check_grok_path_samples_only(&usage_path, Some(&base)),
+            Some(FingerprintStatus::Unchanged)
+        ));
+
+        let updates_path = session_dir.join("updates.jsonl");
+        std::fs::write(&updates_path, b"{}\n").unwrap();
+        let Some(FingerprintStatus::Changed(with_updates)) =
+            SourceFingerprint::check_grok_path_samples_only(&usage_path, Some(&base))
+        else {
+            panic!("creating sibling updates.jsonl must invalidate usage.json cache entry");
+        };
+        assert!(matches!(
+            SourceFingerprint::check_grok_path_samples_only(&usage_path, Some(&with_updates)),
+            Some(FingerprintStatus::Unchanged)
+        ));
+
+        std::fs::remove_file(&updates_path).unwrap();
+        assert!(matches!(
+            SourceFingerprint::check_grok_path_samples_only(&usage_path, Some(&with_updates)),
+            Some(FingerprintStatus::Changed(_))
+        ));
     }
 
     #[test]

@@ -2299,13 +2299,16 @@ fn parse_all_messages_streaming<S: MessageSink>(
             )
         })
         .collect();
-    let mut grok_messages = Vec::new();
+    let mut grok_files = Vec::with_capacity(grok_outcomes.len());
     for outcome in grok_outcomes {
-        grok_messages.extend(outcome.messages);
+        grok_files.push(outcome.messages);
         if let Some(entry) = outcome.cache_entry {
             source_cache.insert(entry);
         }
     }
+    let grok_messages = sessions::grok::deduplicate_grok_messages(
+        sessions::grok::select_latest_agent_host_snapshots(grok_files),
+    );
     let mut selected_grok_messages = sessions::grok::prefer_unified_log_messages(grok_messages);
     apply_pricing_to_messages(&mut selected_grok_messages, pricing);
     all_messages.extend(selected_grok_messages);
@@ -6890,6 +6893,318 @@ mod tests {
                 assert_eq!(messages[0].model_id, "grok-unknown", "{scan} scan");
                 assert!(messages[0].model_attribution_conflicted, "{scan} scan");
                 assert_eq!(messages[0].cost, 0.0, "{scan} scan");
+            }
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_all_messages_grok_three_sources_cold_and_warm_parity() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let backup_root = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+
+        let usage_json = r#"{"sessionId":"sess-e2e","updatedAt":"2026-12-04T13:05:00Z","session":{"inputTokens":950,"outputTokens":100,"cachedReadTokens":150,"reasoningTokens":20,"totalTokens":1050,"modelCalls":4,"primaryModelId":"grok-4.7"},"turns":[{"turnNumber":1,"endedAt":"2026-12-04T13:00:05Z","turnId":"t-covered","inputTokens":350,"outputTokens":40,"cachedReadTokens":50,"reasoningTokens":10,"totalTokens":390,"modelCalls":2,"primaryModelId":"grok-4.7"},{"turnNumber":2,"endedAt":"2026-12-04T13:05:00Z","turnId":"t-remainder","inputTokens":600,"outputTokens":60,"cachedReadTokens":100,"reasoningTokens":10,"totalTokens":660,"modelCalls":2,"primaryModelId":"grok-4.7"}]}"#;
+
+        let ah_dir = source_home
+            .path()
+            .join(".grok/agent-host/sessions/sess-e2e");
+        std::fs::create_dir_all(&ah_dir).unwrap();
+        std::fs::write(ah_dir.join("usage.json"), usage_json).unwrap();
+
+        // Copied usage.json mirror under extraScanPaths must dedup rather than double-count.
+        let backup_ah_dir = backup_root.path().join("agent-host/sessions/sess-e2e");
+        std::fs::create_dir_all(&backup_ah_dir).unwrap();
+        std::fs::write(backup_ah_dir.join("usage.json"), usage_json).unwrap();
+
+        let legacy_dir = source_home
+            .path()
+            .join(".grok/sessions/%2Ftmp%2Fproject/sess-e2e");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(
+            legacy_dir.join("updates.jsonl"),
+            r#"{"method":"session/update","params":{"sessionId":"sess-e2e","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":350,"outputTokens":40,"cachedReadTokens":50,"reasoningTokens":10,"totalTokens":390,"modelCalls":2}},"_meta":{"agentTimestampMs":1796389208000,"modelId":"grok-4.7"}}}"#,
+        )
+        .unwrap();
+
+        let logs_dir = source_home.path().join(".grok/logs");
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        std::fs::write(
+            logs_dir.join("unified.jsonl"),
+            concat!(
+                r#"{"ts":"2026-12-04T13:00:01Z","pid":11,"sid":"sess-e2e","msg":"shell.turn.inference_done","ctx":{"loop_index":1,"prompt_tokens":120,"cached_prompt_tokens":20,"completion_tokens":14,"reasoning_tokens":4}}"#,
+                "\n",
+                r#"{"ts":"2026-12-04T13:00:03Z","pid":11,"sid":"sess-e2e","msg":"shell.turn.inference_done","ctx":{"loop_index":2,"prompt_tokens":230,"cached_prompt_tokens":30,"completion_tokens":26,"reasoning_tokens":6}}"#,
+            ),
+        )
+        .unwrap();
+
+        let mut litellm = HashMap::new();
+        litellm.insert(
+            "grok-4.7".to_string(),
+            pricing::ModelPricing {
+                input_cost_per_token: Some(0.000002),
+                output_cost_per_token: Some(0.00001),
+                cache_read_input_token_cost: Some(0.0000005),
+                ..Default::default()
+            },
+        );
+        let pricing = pricing::PricingService::new(litellm, HashMap::new());
+        let scanner_settings: scanner::ScannerSettings =
+            serde_json::from_value(serde_json::json!({
+                "extraScanPaths": { "grok": [backup_root.path()] }
+            }))
+            .unwrap();
+
+        let assert_priced = |msgs: &[sessions::UnifiedMessage], label: &str| {
+            assert_eq!(msgs.len(), 3, "{label}: {msgs:?}");
+            assert_eq!(
+                msgs.iter().map(|m| m.tokens.total()).sum::<i64>(),
+                1_050,
+                "{label}"
+            );
+            assert_eq!(
+                msgs.iter().map(|m| m.message_count).sum::<i32>(),
+                2,
+                "{label}"
+            );
+            assert!(
+                msgs.iter()
+                    .all(|m| m.model_id == "grok-4.7" && m.cost > 0.0),
+                "{label}: {msgs:?}"
+            );
+        };
+
+        for label in ["cold", "warm"] {
+            let msgs = parse_all_messages_with_pricing_with_env_strategy(
+                source_home.path().to_str().unwrap(),
+                &["grok".to_string()],
+                Some(&pricing),
+                false,
+                &scanner_settings,
+            );
+            assert_priced(&msgs, label);
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_all_messages_grok_uses_only_the_newest_agent_host_snapshot_cold_and_warm() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let backup_root = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+
+        let write_usage = |dir: std::path::PathBuf, body: &str| {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("usage.json"), body).unwrap();
+        };
+
+        // Live snapshots: s1 finished t1 (110 tokens); s2 has two finished turns (330 tokens).
+        write_usage(
+            source_home.path().join(".grok/agent-host/sessions/s1"),
+            r#"{"sessionId":"s1","updatedAt":"2026-12-04T13:05:00Z","session":{"inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"},"turns":[{"turnNumber":1,"startedAt":"2026-12-04T13:00:00Z","endedAt":"2026-12-04T13:05:00Z","turnId":"t1","inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"}]}"#,
+        );
+        write_usage(
+            source_home.path().join(".grok/agent-host/sessions/s2"),
+            r#"{"sessionId":"s2","updatedAt":"2026-12-04T14:02:00Z","session":{"inputTokens":300,"outputTokens":30,"totalTokens":330,"modelCalls":3,"primaryModelId":"grok-4.7"},"turns":[{"turnId":"t1","endedAt":"2026-12-04T14:00:00Z","inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"},{"turnId":"t2","endedAt":"2026-12-04T14:02:00Z","inputTokens":200,"outputTokens":20,"totalTokens":220,"modelCalls":2,"primaryModelId":"grok-4.7"}]}"#,
+        );
+        // s3: backup has a newer explicit `updatedAt` with attributed model (same tokens & turn clock).
+        write_usage(
+            source_home.path().join(".grok/agent-host/sessions/s3"),
+            r#"{"sessionId":"s3","updatedAt":"2026-12-04T15:01:00Z","turns":[{"turnId":"t1","endedAt":"2026-12-04T15:00:00Z","inputTokens":100,"totalTokens":100,"modelCalls":1}]}"#,
+        );
+        write_usage(
+            backup_root.path().join("agent-host/sessions/s3"),
+            r#"{"sessionId":"s3","updatedAt":"2026-12-04T15:02:00Z","turns":[{"turnId":"t1","endedAt":"2026-12-04T15:00:00Z","inputTokens":100,"totalTokens":100,"modelCalls":1,"primaryModelId":"grok-4.7"}]}"#,
+        );
+
+        // Older backups of s1 (in-progress startedAt turn) and s2 (session-gap before t2 landed).
+        write_usage(
+            backup_root.path().join("agent-host/sessions/s1"),
+            r#"{"sessionId":"s1","updatedAt":"2026-12-04T13:02:00Z","session":{"inputTokens":36,"outputTokens":4,"totalTokens":40,"modelCalls":1,"primaryModelId":"grok-4.7"},"turns":[{"turnNumber":1,"startedAt":"2026-12-04T13:00:00Z","turnId":"t1","inputTokens":36,"outputTokens":4,"totalTokens":40,"modelCalls":1,"primaryModelId":"grok-4.7"}]}"#,
+        );
+        write_usage(
+            backup_root.path().join("agent-host/sessions/s2"),
+            r#"{"sessionId":"s2","updatedAt":"2026-12-04T14:01:30Z","session":{"inputTokens":300,"outputTokens":30,"totalTokens":330,"modelCalls":3,"primaryModelId":"grok-4.7"},"turns":[{"turnId":"t1","endedAt":"2026-12-04T14:00:00Z","inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"}]}"#,
+        );
+
+        let scanner_settings: scanner::ScannerSettings =
+            serde_json::from_value(serde_json::json!({
+                "extraScanPaths": { "grok": [backup_root.path()] }
+            }))
+            .unwrap();
+
+        for label in ["cold", "warm"] {
+            let msgs = parse_all_messages_with_pricing_with_env_strategy(
+                source_home.path().to_str().unwrap(),
+                &["grok".to_string()],
+                None,
+                false,
+                &scanner_settings,
+            );
+            assert_eq!(msgs.len(), 4, "{label}: {msgs:?}");
+            assert_eq!(
+                msgs.iter().map(|m| m.tokens.total()).sum::<i64>(),
+                540,
+                "{label}"
+            );
+            assert_eq!(
+                msgs.iter().map(|m| m.message_count).sum::<i32>(),
+                4,
+                "{label}"
+            );
+            let s3 = msgs.iter().find(|m| m.session_id == "s3").unwrap();
+            assert_eq!(s3.model_id, "grok-4.7", "{label}: newer snapshot must win");
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_all_messages_grok_skips_legacy_usage_json_cold_and_warm() {
+        let cache_home = tempfile::TempDir::new().unwrap();
+        let source_home = tempfile::TempDir::new().unwrap();
+        let backup_home = tempfile::TempDir::new().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+
+        let legacy_dir = source_home
+            .path()
+            .join(".grok/sessions/%2Ftmp%2Fproject/sess-legacy");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(
+            legacy_dir.join("summary.json"),
+            r#"{"current_model_id":"grok-4.6","updated_at":"2026-09-10T12:10:00Z"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            legacy_dir.join("updates.jsonl"),
+            r#"{"method":"session/update","params":{"sessionId":"sess-legacy","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":200,"outputTokens":20,"cachedReadTokens":40,"reasoningTokens":4,"totalTokens":220,"modelCalls":2}},"_meta":{"agentTimestampMs":1789041660000,"modelId":"grok-4.6"}}}"#,
+        )
+        .unwrap();
+        // Legacy companion usage.json with divergent totals and -build model must be ignored.
+        std::fs::write(
+            legacy_dir.join("usage.json"),
+            r#"{"sessionId":"sess-legacy","updatedAt":"2026-09-10T12:03:00Z","session":{"inputTokens":800,"outputTokens":80,"totalTokens":880,"primaryModelId":"grok-4.6-build"},"turns":[{"turnNumber":1,"endedAt":"2026-09-10T12:02:00Z","inputTokens":800,"outputTokens":80,"totalTokens":880,"primaryModelId":"grok-4.6-build"}]}"#,
+        )
+        .unwrap();
+
+        // Real Grok 2.x agent-host session, mirrored in backup_home.
+        let ah_usage_json = r#"{"sessionId":"sess-ah","updatedAt":"2026-12-04T13:05:00Z","session":{"inputTokens":400,"outputTokens":40,"cachedReadTokens":100,"reasoningTokens":10,"totalTokens":440,"modelCalls":2,"primaryModelId":"grok-4.7"},"turns":[{"turnNumber":1,"endedAt":"2026-12-04T13:05:00Z","turnId":"ah-t1","inputTokens":400,"outputTokens":40,"cachedReadTokens":100,"reasoningTokens":10,"totalTokens":440,"modelCalls":2,"primaryModelId":"grok-4.7"}]}"#;
+        let ah_dir = source_home.path().join(".grok/agent-host/sessions/sess-ah");
+        std::fs::create_dir_all(&ah_dir).unwrap();
+        std::fs::write(
+            ah_dir.join("meta.json"),
+            r#"{"workspacePaths":["/tmp/project-ah"]}"#,
+        )
+        .unwrap();
+        std::fs::write(ah_dir.join("grok-session-model"), "grok-4.7\n").unwrap();
+        std::fs::write(ah_dir.join("usage.json"), ah_usage_json).unwrap();
+
+        let backup_ah_dir = backup_home.path().join("agent-host/sessions/sess-ah");
+        std::fs::create_dir_all(&backup_ah_dir).unwrap();
+        std::fs::write(backup_ah_dir.join("usage.json"), ah_usage_json).unwrap();
+
+        let scanner_settings: scanner::ScannerSettings =
+            serde_json::from_value(serde_json::json!({
+                "extraScanPaths": { "grok": [backup_home.path()] }
+            }))
+            .unwrap();
+
+        for label in ["cold", "warm"] {
+            let msgs = parse_all_messages_with_pricing_with_env_strategy(
+                source_home.path().to_str().unwrap(),
+                &["grok".to_string()],
+                None,
+                false,
+                &scanner_settings,
+            );
+            assert_eq!(msgs.len(), 2, "{label}: {msgs:?}");
+            assert_eq!(
+                msgs.iter().map(|m| m.tokens.total()).sum::<i64>(),
+                660,
+                "{label}"
+            );
+            assert!(
+                msgs.iter().all(|m| !m.model_id.ends_with("-build")),
+                "{label}: unexpected -build model: {msgs:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn test_parse_all_messages_grok_deduplicates_mirrored_unified_and_legacy_copies() {
+        let unified_line = concat!(
+            r#"{"ts":"2026-12-04T13:04:59Z","pid":7,"sid":"s-mirror","msg":"shell.turn.inference_done","ctx":{"loop_index":1,"prompt_tokens":100,"completion_tokens":10}}"#,
+            "\n"
+        );
+        let usage_json = r#"{"sessionId":"s-mirror","updatedAt":"2026-12-04T13:05:00Z","session":{"inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"},"turns":[{"turnId":"t1","endedAt":"2026-12-04T13:05:00Z","inputTokens":100,"outputTokens":10,"totalTokens":110,"modelCalls":1,"primaryModelId":"grok-4.7"}]}"#;
+        let legacy_partial_line = concat!(
+            r#"{"method":"session/update","params":{"sessionId":"s-legacy","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":100,"outputTokens":10,"totalTokens":110}},"_meta":{"eventId":"ev1","agentTimestampMs":1796392799000,"modelId":"grok-4.7"}}}"#,
+            "\n"
+        );
+        let legacy_full_line = concat!(
+            r#"{"method":"session/update","params":{"sessionId":"s-legacy","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":200,"outputTokens":20,"totalTokens":220}},"_meta":{"eventId":"ev1","agentTimestampMs":1796392800000,"modelId":"grok-4.7"}}}"#,
+            "\n"
+        );
+
+        for primary_has_partial in [false, true] {
+            let cache_home = tempfile::TempDir::new().unwrap();
+            let source_home = tempfile::TempDir::new().unwrap();
+            let backup_root = tempfile::TempDir::new().unwrap();
+            let _cache_env = redirect_cache_home(cache_home.path());
+
+            let (primary_legacy, backup_legacy) = if primary_has_partial {
+                (legacy_partial_line, legacy_full_line)
+            } else {
+                (legacy_full_line, legacy_partial_line)
+            };
+
+            for (root, legacy_line) in [
+                (source_home.path().join(".grok"), primary_legacy),
+                (backup_root.path().to_path_buf(), backup_legacy),
+            ] {
+                std::fs::create_dir_all(root.join("logs")).unwrap();
+                std::fs::create_dir_all(root.join("agent-host/sessions/s-mirror")).unwrap();
+                std::fs::create_dir_all(root.join("sessions/%2Ftmp%2Fproj/s-legacy")).unwrap();
+                std::fs::write(root.join("logs/unified.jsonl"), unified_line).unwrap();
+                std::fs::write(
+                    root.join("agent-host/sessions/s-mirror/usage.json"),
+                    usage_json,
+                )
+                .unwrap();
+                std::fs::write(
+                    root.join("sessions/%2Ftmp%2Fproj/s-legacy/updates.jsonl"),
+                    legacy_line,
+                )
+                .unwrap();
+            }
+
+            let scanner_settings: scanner::ScannerSettings =
+                serde_json::from_value(serde_json::json!({
+                    "extraScanPaths": { "grok": [backup_root.path()] }
+                }))
+                .unwrap();
+            for label in ["cold", "warm"] {
+                let msgs = parse_all_messages_with_pricing_with_env_strategy(
+                    source_home.path().to_str().unwrap(),
+                    &["grok".to_string()],
+                    None,
+                    false,
+                    &scanner_settings,
+                );
+                assert_eq!(msgs.len(), 2, "{label}: {msgs:?}");
+                assert_eq!(
+                    msgs.iter().map(|m| m.tokens.total()).sum::<i64>(),
+                    330,
+                    "{label}"
+                );
+                assert_eq!(
+                    msgs.iter().map(|m| m.message_count).sum::<i32>(),
+                    2,
+                    "{label}"
+                );
             }
         }
     }
