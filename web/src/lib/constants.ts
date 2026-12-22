@@ -99,6 +99,7 @@ export const SOURCE_DISPLAY_NAMES: Record<ClientType, string> = {
   vibe: "Mistral Vibe",
   raven: "Raven",
   "raycast-agents": "Raycast Agents",
+  alma: "Alma",
 };
 
 // Client logos, served from this deployment rather than hotlinked.
@@ -186,6 +187,7 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   vibe: `${GITHUB_CDN_BASE}/client-generic.svg`,
   raven: `${GITHUB_CDN_BASE}/client-raven.png`,
   "raycast-agents": `${GITHUB_CDN_BASE}/client-raycast-agents.png`,
+  alma: `${GITHUB_CDN_BASE}/client-generic.svg`,
 };
 
 export const SOURCE_COLORS: Record<ClientType, string> = {
@@ -256,6 +258,7 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
   vibe: "#FA520F",
   raven: "#7C3AED",
   "raycast-agents": "#E63946",
+  alma: "#6D5EF6",
 };
 
 /**
@@ -267,6 +270,7 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
  * SOURCE_DISPLAY_NAMES, which also carries those aliases and legacy keys.
  */
 export const SUPPORTED_CLIENTS: readonly ClientType[] = [
+  "alma",
   "amp",
   "antigravity",
   "antigravity-cli",

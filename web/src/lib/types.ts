@@ -70,6 +70,7 @@ export const SUPPORTED_CLIENT_TYPES = [
   "vibe",
   "raven",
   "raycast-agents",
+  "alma",
 ] as const;
 
 export type CcMirrorClientType = `cc-mirror/${string}`;
