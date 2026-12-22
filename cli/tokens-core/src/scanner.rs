@@ -2140,9 +2140,14 @@ fn supports_extra_dir_scanning(client_id: ClientId) -> bool {
     // discovers SQLite DBs via the project registry rather than scanned file
     // paths. Hermes/Zed profile databases are named consistently enough for
     // `scan_directory` to find them from user-provided roots.
+    // ARTEX and Raycast Agents each read a single authoritative ledger.
     !matches!(
         client_id,
-        ClientId::Kilo | ClientId::Crush | ClientId::Goose
+        ClientId::Kilo
+            | ClientId::Crush
+            | ClientId::Goose
+            | ClientId::Artex
+            | ClientId::RaycastAgents
     )
 }
 
@@ -2640,6 +2645,7 @@ fn scan_all_clients_with_env_strategy_inner(
                 | ClientId::Grok
                 | ClientId::PrimeAgent
                 | ClientId::Artex
+                | ClientId::RaycastAgents
                 | ClientId::Mizar
         ) {
             continue;
@@ -2697,9 +2703,6 @@ fn scan_all_clients_with_env_strategy_inner(
     }
 
     for (client_id, path) in extra_scan_paths_for(scanner_settings, &enabled_with_lookups) {
-        if client_id == ClientId::Artex {
-            continue; // ARTEX scans its PostgreSQL usage ledger.
-        }
         warn_if_escapes_home(Path::new(home_dir), client_id, &path);
         if client_id == ClientId::DevinCli {
             devin_cli_roots.push(path);
@@ -3658,6 +3661,15 @@ fn scan_all_clients_with_env_strategy_inner(
     // its path selection until V2 can win over a V1 counterpart.
     let mut seen: HashSet<(ClientId, PathBuf)> = HashSet::new();
     let mut cherry_files: Vec<(bool, String, PathBuf)> = Vec::new();
+    // Never walk the app's data tree. Provider transcripts can also be
+    // reached via CODEX_HOME, extra roots or symlinks, even on filtered scans.
+    let agents = PathBuf::from(ClientId::RaycastAgents.data().resolve_path(home_dir));
+    let ledger = agents.join("agents.db");
+    if enabled.contains(&ClientId::RaycastAgents) && ledger.is_file() {
+        result.get_mut(ClientId::RaycastAgents).push(ledger);
+    }
+    let embedded = agents.join("ai/provider-sessions");
+    let embedded = embedded.canonicalize().unwrap_or(embedded);
     for (client_id, root, files) in scan_results {
         for file in files {
             if client_id == ClientId::CherryStudio {
@@ -3670,6 +3682,11 @@ fn scan_all_clients_with_env_strategy_inner(
                 cherry_files.push((is_v2, rel, file));
             } else {
                 let key = std::fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
+                if matches!(client_id, ClientId::Codex | ClientId::Claude)
+                    && key.starts_with(&embedded)
+                {
+                    continue;
+                }
                 if seen.insert((client_id, key)) {
                     result.get_mut(client_id).push(file);
                 }
@@ -8528,6 +8545,22 @@ mod tests {
         );
         assert_eq!(dirs.len(), 1);
         assert_eq!(dirs[0].0, ClientId::Claude);
+    }
+
+    #[test]
+    fn ledger_clients_ignore_extra_dirs_from_settings_and_environment() {
+        let enabled = HashSet::from([ClientId::RaycastAgents, ClientId::Artex]);
+        let mut settings = ScannerSettings::default();
+        for client in &enabled {
+            settings.extra_scan_paths.insert(
+                client.as_str().to_string(),
+                vec![PathBuf::from("/tmp/backup")],
+            );
+        }
+        assert!(extra_scan_paths_for(&settings, &enabled).is_empty());
+        assert!(
+            parse_extra_dirs("raycast-agents:/tmp/backup,artex:/tmp/backup", &enabled).is_empty()
+        );
     }
 
     #[test]
