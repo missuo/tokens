@@ -13,7 +13,8 @@
 # --- deps: resolve the workspace from the lockfile -------------------------
 # Only the manifests land here, so this layer survives every commit that is not
 # a dependency change — which is nearly all of them.
-FROM oven/bun:1 AS deps
+ARG BUN_VERSION=1.5.0
+FROM oven/bun:${BUN_VERSION} AS deps
 WORKDIR /repo
 COPY package.json bun.lock ./
 COPY web/package.json ./web/
@@ -24,7 +25,7 @@ COPY packages ./packages
 RUN bun install --frozen-lockfile
 
 # --- builder: produce the standalone server --------------------------------
-FROM oven/bun:1 AS builder
+FROM oven/bun:${BUN_VERSION} AS builder
 WORKDIR /repo
 ENV NEXT_TELEMETRY_DISABLED=1
 # Selects `output: "standalone"` and skips the Cloudflare dev hook in

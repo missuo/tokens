@@ -2,6 +2,7 @@
   "name": "tokens-monorepo",
   "version": "1.0.0",
   "private": true,
+  "packageManager": "bun@1.5.0",
   "description": "Token Usage Leaderboard - The Kardashev Scale for AI Devs",
   "type": "module",
   "workspaces": [
@@ -16,7 +17,7 @@
     "dev:web": "bun run --cwd web dev"
   },
   "devDependencies": {
-    "@types/node": "^20.0.0",
-    "typescript": "^5.0.0"
+    "@types/node": "^24",
+    "typescript": "^6.0.3"
   }
 }

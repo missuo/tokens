@@ -71,6 +71,16 @@ warm_rust_workspace() {
 }
 
 install_js_deps() {
+  local manager
+  manager="$(node -p 'require("./package.json").packageManager')"
+  if [ "bun@$(bun --version)" != "$manager" ]; then
+    npm install --prefix "$HOME/.local/share/tokens-bun" --no-audit --no-fund "$manager"
+    sudo install -m 755 "$HOME/.local/share/tokens-bun/node_modules/.bin/bun" /usr/local/bin/bun
+    sudo ln -sf /usr/local/bin/bun /usr/local/bin/bunx
+    hash -r
+    test "bun@$(bun --version)" = "$manager"
+  fi
+
   local attempt
   for attempt in 1 2 3; do
     if bun install --frozen-lockfile; then

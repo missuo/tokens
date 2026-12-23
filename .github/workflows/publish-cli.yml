@@ -193,6 +193,8 @@ jobs:
           node-version: 24
 
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
 
       - uses: actions/download-artifact@v8
         with:

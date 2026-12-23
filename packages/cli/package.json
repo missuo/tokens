@@ -39,8 +39,8 @@
     "tokens-cli-win32-arm64-msvc": "27.5.5"
   },
   "devDependencies": {
-    "@types/node": "^20.0.0",
-    "typescript": "^5.0.0"
+    "@types/node": "^24",
+    "typescript": "^6.0.3"
   },
   "keywords": [
     "tokens",
