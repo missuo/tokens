@@ -1,3 +1,4 @@
+use crate::commands::autosubmit;
 use crate::{auth, device, paths, t, tr};
 use anyhow::Result;
 
@@ -69,6 +70,7 @@ struct StatusReport {
     device: StatusDevice,
     paths: StatusPaths,
     service: StatusService,
+    autosubmit: autosubmit::StatusOutput,
     processes: Vec<StatusProcess>,
     notes: Vec<String>,
 }
@@ -90,6 +92,7 @@ fn resolve_serve_interval_minutes_with_env(
         .unwrap_or(30)
 }
 
+#[cfg(not(target_os = "windows"))]
 fn classify_status_process_command(command: &str) -> Option<StatusProcessKind> {
     let lower = command.to_ascii_lowercase();
     let has_tokens_binary = lower.starts_with("tokens ")
@@ -113,6 +116,7 @@ fn classify_status_process_command(command: &str) -> Option<StatusProcessKind> {
     None
 }
 
+#[cfg(not(target_os = "windows"))]
 fn parse_status_process_line(line: &str) -> Option<StatusProcess> {
     let trimmed = line.trim_start();
     let (pid, command) = trimmed.split_once(char::is_whitespace)?;
@@ -126,6 +130,7 @@ fn parse_status_process_line(line: &str) -> Option<StatusProcess> {
     })
 }
 
+#[cfg(not(target_os = "windows"))]
 fn parse_status_processes(output: &str) -> Vec<StatusProcess> {
     output
         .lines()
@@ -133,6 +138,59 @@ fn parse_status_processes(output: &str) -> Vec<StatusProcess> {
         .collect()
 }
 
+/// Whether a `tokens.exe` command line runs `serve`. Only the subcommand counts,
+/// because the program's path or a wrapped prompt may contain the word too.
+#[cfg(any(test, target_os = "windows"))]
+fn is_windows_serve_command(command: &str) -> bool {
+    let (_program, args) = match command.strip_prefix('"') {
+        Some(rest) => rest.split_once('"'),
+        None => command.split_once(char::is_whitespace),
+    }
+    .unwrap_or_default();
+    let mut args = args.split_whitespace();
+    // `--lang` is the only flag that can come before the subcommand.
+    let subcommand = match args.next() {
+        Some("--lang") => args.nth(1),
+        Some(arg) if arg.starts_with("--lang=") => args.next(),
+        arg => arg,
+    };
+    subcommand == Some("serve")
+}
+
+/// `ConvertTo-Json` prints an array for several processes, an object for one
+/// and nothing for none.
+#[cfg(any(test, target_os = "windows"))]
+fn parse_windows_status_processes(output: &str) -> Vec<StatusProcess> {
+    let items = match serde_json::from_str(output) {
+        Ok(serde_json::Value::Array(items)) => items,
+        Ok(item) => vec![item],
+        Err(_) => Vec::new(),
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let pid = u32::try_from(item.get("ProcessId")?.as_u64()?).ok()?;
+            let command = item.get("CommandLine")?.as_str()?.trim();
+            is_windows_serve_command(command).then(|| StatusProcess {
+                pid,
+                kind: StatusProcessKind::Serve.as_str(),
+                command: command.to_string(),
+            })
+        })
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+fn detect_status_processes() -> Vec<StatusProcess> {
+    // PowerShell prints in the console code page, where characters such as 表
+    // can end in a backslash byte and break the JSON, so all but ASCII is escaped.
+    let script = r#"$ErrorActionPreference = 'Stop'; $json = Get-CimInstance Win32_Process -Filter "Name = 'tokens.exe'" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress; [regex]::Replace($json, '[^ -~]', { '\u{0:x4}' -f [int][char]$args[0].Value })"#;
+    crate::antigravity::run_windows_powershell(script)
+        .map(|output| parse_windows_status_processes(&output))
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_os = "windows"))]
 fn detect_status_processes() -> Vec<StatusProcess> {
     let output = std::process::Command::new("ps")
         .args(["-axo", "pid=,command="])
@@ -146,6 +204,52 @@ fn detect_status_processes() -> Vec<StatusProcess> {
     }
 
     parse_status_processes(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Names the command the docs page gives for `os`, unless something already
+/// submits in the background.
+fn start_service_note(os: &str, serve_running: bool, autosubmit_enabled: bool) -> Option<String> {
+    if serve_running || autosubmit_enabled {
+        return None;
+    }
+    let command = match os {
+        "macos" => "brew services start tokens",
+        "windows" => "tokens autosubmit enable --interval 30m",
+        _ => "systemctl --user enable --now tokens",
+    };
+    Some(tr!("commands.status.noteStartService", command = command))
+}
+
+fn autosubmit_lines(autosubmit: &autosubmit::StatusOutput) -> Vec<String> {
+    if !autosubmit.enabled {
+        return vec![t!("commands.status.autosubmitOff").to_string()];
+    }
+    let scheduler = autosubmit
+        .scheduler
+        .as_deref()
+        .unwrap_or(t!("commands.status.unknown"));
+    let last_run = autosubmit::last_run_text(autosubmit.last_run_at_ms);
+    let mut lines = vec![
+        tr!(
+            "commands.status.autosubmitOn",
+            interval = autosubmit.interval_minutes,
+            scheduler = scheduler
+        ),
+        format!(
+            "  {}",
+            tr!("commands.autosubmit.lastRun", timestamp = last_run)
+        ),
+    ];
+    if autosubmit.overdue {
+        lines.push(format!("  {}", t!("commands.autosubmit.overdue")));
+    }
+    if let Some(error) = &autosubmit.last_error {
+        lines.push(format!(
+            "  {}",
+            tr!("commands.autosubmit.lastError", error = error)
+        ));
+    }
+    lines
 }
 
 fn build_status_report() -> Result<StatusReport> {
@@ -169,14 +273,20 @@ fn build_status_report() -> Result<StatusReport> {
         .filter(|process| process.kind == StatusProcessKind::Serve.as_str())
         .map(|process| process.pid)
         .collect();
+    let autosubmit = autosubmit::status_output(
+        &crate::settings::Settings::load().autosubmit,
+        chrono::Utc::now().timestamp_millis(),
+    );
 
     let mut notes = Vec::new();
     if auth_token.is_none() {
         notes.push(t!("commands.status.noteLogin").to_string());
     }
-    if serve_pids.is_empty() {
-        notes.push(t!("commands.status.noteStartService").to_string());
-    }
+    notes.extend(start_service_note(
+        std::env::consts::OS,
+        !serve_pids.is_empty(),
+        autosubmit.enabled,
+    ));
     if device_inspection.device.is_none() {
         notes.push(t!("commands.status.noteDeviceMetadata").to_string());
     }
@@ -208,13 +318,14 @@ fn build_status_report() -> Result<StatusReport> {
             serve_pids,
             interval_minutes: resolve_serve_interval_minutes(None),
         },
+        autosubmit,
         processes,
         notes,
     })
 }
 
 pub fn run(json: bool) -> Result<()> {
-    use colored::Colorize;
+    use colored::{Color, Colorize};
 
     let report = build_status_report()?;
 
@@ -302,6 +413,17 @@ pub fn run(json: bool) -> Result<()> {
         );
     }
 
+    let autosubmit_color = if !report.autosubmit.enabled {
+        Color::BrightBlack
+    } else if report.autosubmit.overdue || report.autosubmit.last_error.is_some() {
+        Color::Yellow
+    } else {
+        Color::Green
+    };
+    for line in autosubmit_lines(&report.autosubmit) {
+        println!("{}", line.color(autosubmit_color));
+    }
+
     println!(
         "{}",
         tr!("commands.status.config", path = report.paths.config_dir).bright_black()
@@ -336,4 +458,185 @@ pub fn run(json: bool) -> Result<()> {
     println!();
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{set_lang, Lang};
+    use crate::settings::AutosubmitSettings;
+    use serial_test::serial;
+
+    const LAST_RUN_MS: i64 = 1_700_000_000_000;
+
+    /// On, failing, and one millisecond past two 45-minute intervals.
+    fn overdue_autosubmit() -> autosubmit::StatusOutput {
+        let settings = AutosubmitSettings {
+            enabled: true,
+            interval_minutes: 45,
+            scheduler: Some("windows-task-scheduler".to_string()),
+            last_run_at_ms: Some(LAST_RUN_MS),
+            last_error: Some("upload refused".to_string()),
+            ..AutosubmitSettings::default()
+        };
+        autosubmit::status_output(&settings, LAST_RUN_MS + 2 * 45 * 60_000 + 1)
+    }
+
+    // Tests that read translated text are serial: others switch the language
+    // under the same lock.
+    #[test]
+    #[serial]
+    fn start_note_names_the_platform_command_only_when_nothing_submits() {
+        for (os, command) in [
+            ("macos", "brew services start tokens"),
+            ("linux", "systemctl --user enable --now tokens"),
+            ("windows", "tokens autosubmit enable --interval 30m"),
+        ] {
+            assert_eq!(
+                start_service_note(os, false, false),
+                Some(format!("Start background submission with `{command}`.")),
+                "{os}"
+            );
+            for (serve, autosubmit) in [(true, false), (false, true), (true, true)] {
+                assert_eq!(
+                    start_service_note(os, serve, autosubmit),
+                    None,
+                    "{os}, serve {serve}, autosubmit {autosubmit}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn autosubmit_text_says_off_or_how_it_is_going() {
+        let off = autosubmit::status_output(&AutosubmitSettings::default(), LAST_RUN_MS);
+        assert_eq!(autosubmit_lines(&off), ["  Autosubmit: off"]);
+
+        let never_run = AutosubmitSettings {
+            enabled: true,
+            interval_minutes: 120,
+            scheduler: Some("systemd".to_string()),
+            ..AutosubmitSettings::default()
+        };
+        assert_eq!(
+            autosubmit_lines(&autosubmit::status_output(&never_run, LAST_RUN_MS)),
+            [
+                "  Autosubmit: on (every 120 min via systemd)",
+                "    Last successful run: never",
+            ]
+        );
+
+        assert_eq!(
+            autosubmit_lines(&overdue_autosubmit()),
+            [
+                "  Autosubmit: on (every 45 min via windows-task-scheduler)",
+                "    Last successful run: 2023-11-14T22:13:20+00:00",
+                "    Overdue: the last successful run is more than two intervals old.",
+                "    Last error: upload refused",
+            ]
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn every_language_keeps_the_values() {
+        let texts = [Lang::En, Lang::ZhCn, Lang::Ja].map(|lang| {
+            set_lang(lang);
+            let mut lines = autosubmit_lines(&overdue_autosubmit());
+            lines.extend(start_service_note("windows", false, false));
+            lines.join("\n")
+        });
+        set_lang(Lang::En);
+
+        for text in texts {
+            for value in [
+                "45",
+                "windows-task-scheduler",
+                "2023-11-14T22:13:20+00:00",
+                "upload refused",
+                "`tokens autosubmit enable --interval 30m`",
+            ] {
+                assert!(text.contains(value), "{value} is missing from:\n{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn windows_query_lists_several_processes_as_an_array() {
+        let output = r#"[{"ProcessId":4120,"CommandLine":"\"C:\\npm\\tokens.exe\" autosubmit run"},{"ProcessId":5236,"CommandLine":"\"C:\\npm\\tokens.exe\" serve"},{"ProcessId":6001,"CommandLine":null},{"ProcessId":7344,"CommandLine":"C:\\npm\\tokens.exe serve --interval 45"}]"#;
+        let pids: Vec<u32> = parse_windows_status_processes(output)
+            .iter()
+            .map(|process| process.pid)
+            .collect();
+        assert_eq!(pids, [5236, 7344]);
+    }
+
+    #[test]
+    fn windows_query_lists_one_process_as_an_object() {
+        let output = "{\"ProcessId\":5236,\"CommandLine\":\"\\\"C:\\\\Program Files\\\\nodejs\\\\tokens.exe\\\" serve\"}\r\n";
+        assert_eq!(
+            parse_windows_status_processes(output),
+            [StatusProcess {
+                pid: 5236,
+                kind: "serve",
+                command: r#""C:\Program Files\nodejs\tokens.exe" serve"#.to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn windows_query_finds_nothing_in_empty_or_unreadable_output() {
+        for output in ["", "\r\n", "null", "Get-CimInstance : Access denied"] {
+            assert_eq!(parse_windows_status_processes(output), [], "{output:?}");
+        }
+    }
+
+    #[test]
+    fn windows_serve_is_the_subcommand_not_any_word() {
+        for command in [
+            r#""C:\Program Files\nodejs\tokens.exe" serve"#,
+            r"C:\npm\tokens.exe serve --interval 45",
+            // What cmd.exe passes on when the user types `tokens serve`.
+            "tokens  serve",
+            r#""C:\npm\tokens.exe" --lang ja serve"#,
+            r#""C:\npm\tokens.exe" --lang=ja serve"#,
+        ] {
+            assert!(is_windows_serve_command(command), "{command}");
+        }
+        for command in [
+            r#""C:\npm\tokens.exe" autosubmit run"#,
+            r#""C:\my serve tools\tokens.exe" autosubmit run"#,
+            r#""C:\npm\tokens.exe" headless codex exec "please serve this page""#,
+            r#""C:\npm\tokens.exe" --lang serve status"#,
+            r#""C:\npm\tokens.exe""#,
+            "",
+        ] {
+            assert!(!is_windows_serve_command(command), "{command}");
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn report_reads_autosubmit_from_the_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"autosubmit":{"enabled":true,"intervalMinutes":30,"lastRunAtMs":0}}"#,
+        )
+        .unwrap();
+        let previous = std::env::var_os("TOKENS_CONFIG_DIR");
+        unsafe { std::env::set_var("TOKENS_CONFIG_DIR", dir.path()) };
+        let report = build_status_report();
+        match previous {
+            Some(value) => unsafe { std::env::set_var("TOKENS_CONFIG_DIR", value) },
+            None => unsafe { std::env::remove_var("TOKENS_CONFIG_DIR") },
+        }
+
+        let report = serde_json::to_value(report.unwrap()).unwrap();
+        assert_eq!(report["autosubmit"]["enabled"], true);
+        assert_eq!(report["autosubmit"]["overdue"], true);
+        let notes = report["notes"].to_string();
+        assert!(!notes.contains("Start background submission"), "{notes}");
+    }
 }

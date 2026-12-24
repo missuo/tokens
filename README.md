@@ -428,6 +428,9 @@ tokens login
 tokens autosubmit enable --interval 30m
 ```
 
+`tokens autosubmit status` shows whether the job is running, and marks it
+overdue once its last successful run is more than two intervals old.
+
 The task runs `tokensw.exe`, a windowless launcher installed next to
 `tokens.exe`. A task registered by an older version that still runs
 `tokens.exe` is switched over automatically on its next run.

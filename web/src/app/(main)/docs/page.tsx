@@ -81,8 +81,9 @@ const LINUX: readonly DocCommand[] = [
 ];
 
 const WINDOWS: readonly DocCommand[] = [
-  { command: "bunx tokens-cli@latest login", noteKey: "docs.commands.notes.linkGitHub" },
-  { command: "bunx tokens-cli@latest submit", noteKey: "docs.commands.notes.submitUsage" },
+  { command: "npm i -g tokens-cli", noteKey: "docs.commands.notes.install" },
+  { command: "tokens login", noteKey: "docs.commands.notes.linkGitHub" },
+  { command: "tokens autosubmit enable --interval 30m", noteKey: "docs.commands.notes.submitAutomatically" },
 ];
 
 const MACOS_UPDATE: readonly DocCommand[] = [
@@ -337,7 +338,9 @@ export default async function DocsPage() {
             <TabsContent value="windows" className="mt-4 flex flex-col gap-3">
               <CommandBlock commands={WINDOWS} />
               <p className="text-sm leading-relaxed text-muted-foreground">
-                {t("docs.install.windowsNote")}
+                {richText(t("docs.install.windowsNote"), {
+                  bunxSubmit: <code className={CODE}>bunx tokens-cli@latest submit</code>,
+                })}
               </p>
               <div className="mt-2 flex flex-col gap-2">
                 <h3 className="text-sm font-medium text-foreground">

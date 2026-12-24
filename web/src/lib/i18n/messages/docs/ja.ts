@@ -17,7 +17,6 @@ const messages = {
       install: "インストール",
       linkGitHub: "GitHub アカウントを連携",
       submitAutomatically: "自動で送信",
-      submitUsage: "利用量を送信",
       authenticate: "認証",
       submitNow: "今すぐ利用量を送信",
       submitInBackground: "バックグラウンドで送信し続ける",
@@ -40,7 +39,7 @@ const messages = {
     linuxNote:
       "インストーラーは {unitPath} を作成して {tokensServe} をバックグラウンド実行します。systemd がない環境では、お使いのサービスマネージャで {tokensServe} を起動してください。",
     windowsNote:
-      "npm から直接実行するので、何もグローバルにインストールしません。バックグラウンド送信にはグローバルインストールして自動送信を有効にしてください。",
+      "タスクスケジューラはコンソールウィンドウを開かずにジョブを実行します。何もインストールせずに利用量を 1 回だけ送信したい場合は、引き続き {bunxSubmit} を使えます。",
     updateHeading: "アップデート方法",
     macosUpdateNote:
       "バックグラウンドサービスを利用している場合は、更新後に {brewServices} で新しいバイナリへ切り替えてください。",
