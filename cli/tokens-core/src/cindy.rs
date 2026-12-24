@@ -352,6 +352,15 @@ mod tests {
             env.set(var, &named);
             assert_eq!(scan(home, client_id), [only]);
         }
+
+        // Cindy lists this account for `home`, but not for the home that is scanned.
+        let scanned = TempDir::new().unwrap();
+        session(&scanned.path().join(".claude/projects/p/a.jsonl"));
+        let account = home.join(format!(".claude-{ACCOUNT_ID}"));
+        let only = session(&account.join("projects/p/b.jsonl"));
+        let mut env = env_for(home);
+        env.set("CLAUDE_CONFIG_DIR", &account);
+        assert_eq!(scan(scanned.path(), ClientId::Claude), [only]);
     }
 
     #[test]
