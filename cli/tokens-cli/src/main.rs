@@ -12,6 +12,8 @@ mod hindsight;
 mod i18n;
 mod paths;
 mod process_liveness;
+#[cfg(windows)]
+mod process_priority;
 mod settings;
 mod timezone;
 mod trae;
@@ -2837,6 +2839,8 @@ fn run_autosubmit_command(subcommand: commands::autosubmit::AutosubmitSubcommand
         AutosubmitSubcommand::Status { json } => commands::autosubmit::status(json),
         AutosubmitSubcommand::Disable => commands::autosubmit::disable(),
         AutosubmitSubcommand::Run { force } => {
+            #[cfg(windows)]
+            process_priority::raise_scheduled_run();
             // Schedulers tick start-to-start; recording finish time made every other tick NotDue.
             let started_at_ms = chrono::Utc::now().timestamp_millis();
             let (settings, decision) = commands::autosubmit::load_run_config(force, started_at_ms)?;

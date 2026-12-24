@@ -430,7 +430,9 @@ tokens autosubmit enable --interval 30m
 
 The task runs `tokensw.exe`, a windowless launcher installed next to
 `tokens.exe`. A task registered by an older version that still runs
-`tokens.exe` is switched over automatically on its next run.
+`tokens.exe` is switched over automatically on its next run. A run raises itself
+to normal priority, because Task Scheduler's default can stretch a scan from
+seconds to many minutes on a busy PC.
 
 ### Updating the CLI
 
