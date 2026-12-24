@@ -276,7 +276,7 @@ BYOK/custom-model requests carry real counters regardless.
 
 ### Lody
 
-[Lody](https://github.com/zzstar101/lody) launches agents with isolated
+[Lody](https://github.com/LodyAI/Lody) launches agents with isolated
 per-profile homes instead of the default client directories. Tokens
 auto-discovers sessions under `~/.lody` and `~/.lody-oss` (and
 `$LODY_DATA_DIR` when set): Magpie gateway profiles for Codex (live and
