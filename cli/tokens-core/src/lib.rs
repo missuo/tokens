@@ -13766,8 +13766,8 @@ USAGE
         let turn = r#"{"type":"assistant","timestamp":"2026-12-09T10:00:00.000Z","requestId":"req_cindy","message":{"id":"msg_cindy","model":"claude-opus-5-5","usage":{"input_tokens":100,"output_tokens":50}}}
 "#;
         for account in [
-            ".claude-cindy-a11525958c26-4e369939-768c-4b82-b11d-da99f2565224",
-            ".claude-cindy-a11525958c26-b52ca784-8d15-4f51-92e8-17e7eb9fe536",
+            ".claude-cindy-0123456789ab-11111111-2222-4333-8444-555555555554",
+            ".claude-cindy-0123456789ab-33333333-4444-4555-8666-777777777777",
         ] {
             let project_dir = source_home.path().join(account).join("projects/C--work");
             std::fs::create_dir_all(&project_dir).unwrap();
@@ -13805,27 +13805,45 @@ USAGE
         let name = "rollout-2026-12-01T08-00-00-01a24335-1f97-7f11-8275-c5504d66cebc.jsonl";
         let app_data = crate::clients::PathRoot::AppData
             .resolve_with_env_strategy(source_home.path().to_str().unwrap(), false);
+        let cindy_home = std::path::PathBuf::from(app_data).join("CindyGlobal/codex-home");
         for (codex_home, provider) in [
             (source_home.path().join(".codex"), "openai"),
-            (
-                std::path::PathBuf::from(app_data).join("CindyGlobal/codex-home"),
-                "cindy_gateway",
-            ),
+            (cindy_home.clone(), "cindy_gateway"),
         ] {
             let sessions = codex_home.join("sessions/2026/12/01");
             std::fs::create_dir_all(&sessions).unwrap();
             std::fs::write(sessions.join(name), rollout(provider)).unwrap();
         }
 
-        let messages = parse_all_messages_with_pricing(
-            source_home.path().to_str().unwrap(),
-            &["codex".to_string()],
-            None,
-        );
-        assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].tokens.input, 30);
-        // The Codex home is queued before built-in extra roots, so the native copy wins.
-        assert_eq!(messages[0].provider_id, "openai");
+        // With env roots on, this is a scan started by an agent Cindy runs.
+        let mut env = crate::paths::test_env::EnvGuard::capture(&[
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "CODEX_HOME",
+            "TOKENS_EXTRA_DIRS",
+            "TOKENS_HEADLESS_DIR",
+        ]);
+        env.set("HOME", source_home.path());
+        env.remove("XDG_CONFIG_HOME");
+        env.set("CODEX_HOME", &cindy_home);
+        env.remove("TOKENS_EXTRA_DIRS");
+        env.remove("TOKENS_HEADLESS_DIR");
+        for use_env_roots in [false, true] {
+            let messages = parse_all_messages_with_pricing_with_env_strategy(
+                source_home.path().to_str().unwrap(),
+                &["codex".to_string()],
+                None,
+                use_env_roots,
+                &scanner::ScannerSettings::default(),
+            );
+            assert_eq!(messages.len(), 1);
+            assert_eq!(messages[0].tokens.input, 30);
+            // The Codex home is queued before built-in extra roots, so the native copy wins.
+            assert_eq!(
+                messages[0].provider_id, "openai",
+                "use_env_roots: {use_env_roots}"
+            );
+        }
     }
 
     #[test]
