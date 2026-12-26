@@ -2020,7 +2020,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokens-cli"
-version = "27.5.5"
+version = "27.5.6"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -2051,7 +2051,7 @@ dependencies = [
 
 [[package]]
 name = "tokens-core"
-version = "27.5.5"
+version = "27.5.6"
 dependencies = [
  "bincode",
  "chrono",
