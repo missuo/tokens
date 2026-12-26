@@ -3485,8 +3485,15 @@ fn parse_all_messages_streaming<S: MessageSink>(
             )
         })
         .collect();
+    // Forks copy earlier responses into a new database. Keep each cache entry complete.
+    let mut antigravity_cli_seen = HashSet::new();
     for outcome in antigravity_cli_outcomes {
-        all_messages.extend(outcome.messages);
+        all_messages.extend(
+            outcome
+                .messages
+                .into_iter()
+                .filter(|message| should_keep_deduped_message(&mut antigravity_cli_seen, message)),
+        );
         if let Some(entry) = outcome.cache_entry {
             source_cache.insert(entry);
         }
@@ -5534,23 +5541,33 @@ mod tests {
         std::fs::create_dir_all(&cli_dir).unwrap();
         let desktop_db = desktop_dir.join("desktop.db");
         let cli_db = cli_dir.join("cli.db");
+        let fork_db = cli_dir.join("fork.db");
         write_conversation(
             &desktop_db,
             &[build_row(Some("gemini-3-flash-a"), None, "resp-desktop")],
         );
+        let shared = build_row(Some("gemini-3-flash-a"), None, "resp-cli");
+        write_conversation(&cli_db, std::slice::from_ref(&shared));
         write_conversation(
-            &cli_db,
-            &[build_row(Some("gemini-3-flash-a"), None, "resp-cli")],
+            &fork_db,
+            &[
+                shared,
+                build_row(Some("gemini-3-flash-a"), None, "resp-fork"),
+            ],
         );
 
         let clients = ["antigravity".to_string(), "antigravity-cli".to_string()];
         let cold = parse_all_messages_with_pricing(home, &clients, None);
-        assert_eq!(cold.len(), 2);
+        assert_eq!(cold.len(), 3);
+        assert!(cold
+            .iter()
+            .any(|m| m.dedup_key.as_deref() == Some("resp-fork")));
 
         let persisted = message_cache::SourceMessageCache::load();
         for (client, db) in [
             (ClientId::Antigravity, &desktop_db),
             (ClientId::AntigravityCli, &cli_db),
+            (ClientId::AntigravityCli, &fork_db),
         ] {
             assert!(
                 persisted
@@ -5574,7 +5591,7 @@ mod tests {
         .unwrap();
         drop(conn);
         let refreshed = parse_all_messages_with_pricing(home, &clients, None);
-        assert_eq!(refreshed.len(), 3);
+        assert_eq!(refreshed.len(), 4);
     }
 
     #[test]
