@@ -233,9 +233,9 @@ from this config; use absolute provider paths or Tokens' existing
 
 [Cindy](https://github.com/makecindy/cindy) runs native Claude Code, Codex, and pi agents, so usage is reported under Claude Code, Codex CLI, and Pi rather than a separate client. Default accounts write to `~/.claude` and `~/.codex`, which Tokens already reads.
 
-Tokens also discovers extra Claude accounts in `~/.claude-cindy-<account-id>/`, Codex sessions in `~/.codex-cindy-<account-id>/` and `codex-home` (plus legacy `codex-accounts`), and pi sessions in `pi-agent-home/sessions`. Those app-data paths live under `Cindy` or `CindyGlobal` in `%APPDATA%` (Windows), `~/Library/Application Support` (macOS), or `~/.config` (Linux).
+Tokens also discovers extra Claude accounts in `~/.claude-cindy-<account-id>/`, Codex sessions in `~/.codex-cindy-<account-id>/` and `codex-home` (plus legacy `codex-accounts`), pi sessions in `pi-agent-home/sessions`, and pi subagent sessions in `pi-agent-home/runtime/pi-subagent-runs/<session-id>/<run-id>/sessions`. Those app-data paths live under `Cindy` or `CindyGlobal` in `%APPDATA%` (Windows), `~/Library/Application Support` (macOS), or `~/.config` (Linux).
 
-Run Tokens on the computer where Cindy runs. Agents on remote SSH hosts and third-party plugin engines are not covered.
+Run Tokens on the computer where Cindy runs. A Cindy agent can run it too: `CLAUDE_CONFIG_DIR` or `CODEX_HOME` naming one of these folders does not replace `~/.claude` or `~/.codex`. Agents on remote SSH hosts and third-party plugin engines are not covered.
 
 ### Qoder
 
@@ -276,7 +276,7 @@ BYOK/custom-model requests carry real counters regardless.
 
 ### Lody
 
-[Lody](https://github.com/zzstar101/lody) launches agents with isolated
+[Lody](https://github.com/LodyAI/Lody) launches agents with isolated
 per-profile homes instead of the default client directories. Tokens
 auto-discovers sessions under `~/.lody` and `~/.lody-oss` (and
 `$LODY_DATA_DIR` when set): Magpie gateway profiles for Codex (live and
@@ -428,9 +428,14 @@ tokens login
 tokens autosubmit enable --interval 30m
 ```
 
+`tokens autosubmit status` shows whether the job is running, and marks it
+overdue once its last successful run is more than two intervals old.
+
 The task runs `tokensw.exe`, a windowless launcher installed next to
 `tokens.exe`. A task registered by an older version that still runs
-`tokens.exe` is switched over automatically on its next run.
+`tokens.exe` is switched over automatically on its next run. A run raises itself
+to normal priority, because Task Scheduler's default can stretch a scan from
+seconds to many minutes on a busy PC.
 
 ### Updating the CLI
 

@@ -16,7 +16,6 @@ const messages = {
       install: "安装",
       linkGitHub: "关联你的 GitHub 账号",
       submitAutomatically: "自动提交",
-      submitUsage: "提交你的用量",
       authenticate: "登录认证",
       submitNow: "立即发送用量",
       submitInBackground: "在后台持续提交",
@@ -39,7 +38,7 @@ const messages = {
     linuxNote:
       "安装脚本会自动创建 {unitPath} 以便在后台运行 {tokensServe}；如果没有 systemd，可以用你自己的服务管理器运行 {tokensServe}。",
     windowsNote:
-      "直接从 npm 运行，不会全局安装任何东西。如需后台定时提交，可全局安装后启用自动提交计划任务。",
+      "任务计划程序运行提交任务时不会弹出控制台窗口。只想提交一次用量时，仍可运行 {bunxSubmit}，无需安装任何东西。",
     updateHeading: "升级 CLI",
     macosUpdateNote:
       "如果启用了后台服务，升级后运行 {brewServices} 让后台进程切换到新版本。",
