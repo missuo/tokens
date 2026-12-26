@@ -95,6 +95,7 @@
   "commands.status.noteLogin": "启动后台提交前请先运行 `tokens login`。",
   "commands.status.noteStartService": "用 `{command}` 启动后台提交。",
   "commands.status.notes": "  备注：",
+  "commands.status.queryFailed": "无法确认 `tokens serve` 是否正在运行。",
   "commands.status.serviceNotDetected": "  服务：未检测到 tokens serve（当前环境间隔 {interval} 分钟）",
   "commands.status.serviceRunning": "  服务：tokens serve 正在运行（pid {pids}，当前环境间隔 {interval} 分钟）",
   "commands.status.title": "Tokens - 本地状态",

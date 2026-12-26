@@ -95,6 +95,7 @@
   "commands.status.noteLogin": "Run `tokens login` before starting background submission.",
   "commands.status.noteStartService": "Start background submission with `{command}`.",
   "commands.status.notes": "  Notes:",
+  "commands.status.queryFailed": "Could not check whether `tokens serve` is running.",
   "commands.status.serviceNotDetected": "  Service: tokens serve not detected (current-env interval {interval} min)",
   "commands.status.serviceRunning": "  Service: tokens serve running (pid {pids}, current-env interval {interval} min)",
   "commands.status.title": "Tokens - Local Status",

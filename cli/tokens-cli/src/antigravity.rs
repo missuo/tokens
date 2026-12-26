@@ -2274,7 +2274,7 @@ fn run_command_required(program: &str, args: &[&str]) -> Result<String> {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn run_windows_powershell(script: &str) -> Result<String> {
+fn run_windows_powershell(script: &str) -> Result<String> {
     let args = [
         "-NoProfile",
         "-NonInteractive",

@@ -95,6 +95,7 @@
   "commands.status.noteLogin": "バックグラウンド送信を始める前に `tokens login` を実行してください。",
   "commands.status.noteStartService": "`{command}` でバックグラウンド送信を開始します。",
   "commands.status.notes": "  メモ：",
+  "commands.status.queryFailed": "`tokens serve` が実行中かどうかを確認できませんでした。",
   "commands.status.serviceNotDetected": "  サービス：tokens serve は未検出（現行環境の間隔 {interval} 分）",
   "commands.status.serviceRunning": "  サービス：tokens serve 実行中（pid {pids}、現行環境の間隔 {interval} 分）",
   "commands.status.title": "Tokens - ローカルステータス",

@@ -1,6 +1,8 @@
 use crate::commands::autosubmit;
 use crate::{auth, device, paths, t, tr};
 use anyhow::Result;
+use std::time::Duration;
+use tokio::process::Command;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StatusProcessKind {
@@ -180,30 +182,43 @@ fn parse_windows_status_processes(output: &str) -> Vec<StatusProcess> {
         .collect()
 }
 
+// Drain the pipes while the query runs and terminate the child on timeout.
+fn process_output(command: &mut Command, timeout: Duration) -> Option<String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?;
+    let output = runtime.block_on(async {
+        tokio::time::timeout(timeout, command.kill_on_drop(true).output())
+            .await
+            .ok()?
+            .ok()
+    })?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
 #[cfg(target_os = "windows")]
-fn detect_status_processes() -> Vec<StatusProcess> {
+fn detect_status_processes() -> Option<Vec<StatusProcess>> {
     // PowerShell prints in the console code page, where characters such as 表
     // can end in a backslash byte and break the JSON, so all but ASCII is escaped.
     let script = r#"$ErrorActionPreference = 'Stop'; $json = Get-CimInstance Win32_Process -Filter "Name = 'tokens.exe'" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress; [regex]::Replace($json, '[^ -~]', { '\u{0:x4}' -f [int][char]$args[0].Value })"#;
-    crate::antigravity::run_windows_powershell(script)
-        .map(|output| parse_windows_status_processes(&output))
-        .unwrap_or_default()
+    let output = process_output(
+        Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", script]),
+        Duration::from_secs(5),
+    )?;
+    Some(parse_windows_status_processes(&output))
 }
 
 #[cfg(not(target_os = "windows"))]
-fn detect_status_processes() -> Vec<StatusProcess> {
-    let output = std::process::Command::new("ps")
-        .args(["-axo", "pid=,command="])
-        .output();
-
-    let Ok(output) = output else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
-    }
-
-    parse_status_processes(&String::from_utf8_lossy(&output.stdout))
+fn detect_status_processes() -> Option<Vec<StatusProcess>> {
+    let output = process_output(
+        Command::new("ps").args(["-axo", "pid=,command="]),
+        Duration::from_secs(5),
+    )?;
+    Some(parse_status_processes(&output))
 }
 
 /// Names the command the docs page gives for `os`, unless something already
@@ -268,6 +283,8 @@ fn build_status_report() -> Result<StatusReport> {
             device::SubmitDeviceSource::ConfigFile => "config",
         });
     let processes = detect_status_processes();
+    let query_failed = processes.is_none();
+    let processes = processes.unwrap_or_default();
     let serve_pids: Vec<u32> = processes
         .iter()
         .filter(|process| process.kind == StatusProcessKind::Serve.as_str())
@@ -282,11 +299,15 @@ fn build_status_report() -> Result<StatusReport> {
     if auth_token.is_none() {
         notes.push(t!("commands.status.noteLogin").to_string());
     }
-    notes.extend(start_service_note(
-        std::env::consts::OS,
-        !serve_pids.is_empty(),
-        autosubmit.enabled,
-    ));
+    if query_failed {
+        notes.push(t!("commands.status.queryFailed").to_string());
+    } else {
+        notes.extend(start_service_note(
+            std::env::consts::OS,
+            !serve_pids.is_empty(),
+            autosubmit.enabled,
+        ));
+    }
     if device_inspection.device.is_none() {
         notes.push(t!("commands.status.noteDeviceMetadata").to_string());
     }
@@ -560,6 +581,21 @@ mod tests {
                 assert!(text.contains(value), "{value} is missing from:\n{text}");
             }
         }
+    }
+
+    #[test]
+    fn slow_process_query_returns_without_waiting_for_completion() {
+        #[cfg(windows)]
+        let mut command = Command::new("powershell.exe");
+        #[cfg(windows)]
+        command.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 10"]);
+        #[cfg(not(windows))]
+        let mut command = Command::new("sleep");
+        #[cfg(not(windows))]
+        command.arg("10");
+        let start = std::time::Instant::now();
+        assert!(process_output(&mut command, Duration::from_millis(100)).is_none());
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
