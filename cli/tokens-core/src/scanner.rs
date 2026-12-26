@@ -1304,10 +1304,12 @@ pub fn built_in_extra_scan_paths_for(
         // this dir moves whenever the primary root does), and respecting
         // `use_env_roots` keeps parity with the `Grok` root resolved just
         // above this function's only caller.
+        let honor_env =
+            use_env_roots && !crate::cindy::env_names_agent_home(ClientId::Claude, home_dir);
         let claude_root = ClientId::Claude
             .data()
             .root
-            .resolve_with_env_strategy(home_dir, use_env_roots);
+            .resolve_with_env_strategy(home_dir, honor_env);
         paths.push((
             ClientId::Claude,
             PathBuf::from(join_native(&claude_root, "transcripts")),
@@ -2832,7 +2834,8 @@ fn scan_all_clients_with_env_strategy_inner(
         }
 
         let def = client_id.data();
-        let path = def.resolve_path_with_env_strategy(home_dir, use_env_roots);
+        let honor_env = use_env_roots && !crate::cindy::env_names_agent_home(*client_id, home_dir);
+        let path = def.resolve_path_with_env_strategy(home_dir, honor_env);
         push_unique_scan_task(&mut tasks, &mut seen_scan_roots, *client_id, path);
     }
 
@@ -3212,14 +3215,11 @@ fn scan_all_clients_with_env_strategy_inner(
 
     if enabled_with_lookups.contains(&ClientId::Codex) {
         // Codex: ~/.codex/sessions/**/*.jsonl{,.zst}
-        let codex_home = if use_env_roots {
-            std::env::var("CODEX_HOME").unwrap_or_else(|_| join_native(home_dir, ".codex"))
-        } else {
-            join_native(home_dir, ".codex")
-        };
-        let codex_path = ClientId::Codex
-            .data()
-            .resolve_path_with_env_strategy(home_dir, use_env_roots);
+        let codex = ClientId::Codex.data();
+        let honor_env =
+            use_env_roots && !crate::cindy::env_names_agent_home(ClientId::Codex, home_dir);
+        let codex_home = codex.root.resolve_with_env_strategy(home_dir, honor_env);
+        let codex_path = codex.resolve_path_with_env_strategy(home_dir, honor_env);
         push_unique_scan_task(
             &mut tasks,
             &mut seen_scan_roots,
@@ -3244,6 +3244,15 @@ fn scan_all_clients_with_env_strategy_inner(
                 ClientId::Codex,
                 root.join("codex"),
             );
+        }
+
+        // An OpenClaw-only scan does not discover Cindy's homes, so one that CODEX_HOME names
+        // would be lost if it only gave way to ~/.codex above.
+        let env_home = codex
+            .root
+            .resolve_with_env_strategy(home_dir, use_env_roots);
+        for subdir in ["sessions", "archived_sessions"] {
+            built_in_codex_roots.push(PathBuf::from(join_native(&env_home, subdir)));
         }
     }
 
@@ -8619,6 +8628,11 @@ mod tests {
         let result = scan_without_extra_dirs(home.to_str().unwrap(), &["codex".to_string()]);
         assert_eq!(result.get(ClientId::Codex).len(), 1);
         assert!(result.get(ClientId::Codex)[0].ends_with("archived.jsonl"));
+
+        // A blank value counts as unset here too, not as the working directory.
+        unsafe { std::env::set_var("CODEX_HOME", "") };
+        let blank = scan_without_extra_dirs(home.to_str().unwrap(), &["codex".to_string()]);
+        assert_eq!(blank.get(ClientId::Codex), result.get(ClientId::Codex));
 
         restore_env("CODEX_HOME", previous_codex);
     }

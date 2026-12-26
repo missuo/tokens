@@ -22,7 +22,7 @@ path = "src/bin/tokensw.rs"
 tokens-core = { workspace = true }
 
 clap = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["process"] }
 anyhow = { workspace = true }
 colored = { workspace = true }
 tracing-subscriber = { workspace = true }

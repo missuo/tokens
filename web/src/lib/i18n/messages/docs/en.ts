@@ -34,7 +34,6 @@ const messages = {
       install: "install",
       linkGitHub: "link your GitHub account",
       submitAutomatically: "submit automatically",
-      submitUsage: "submit your usage",
       authenticate: "authenticate",
       submitNow: "send usage now",
       submitInBackground: "keep submitting in the background",
@@ -57,7 +56,7 @@ const messages = {
     linuxNote:
       "The installer writes {unitPath} to run {tokensServe} in the background. Without systemd, run {tokensServe} with your own service manager.",
     windowsNote:
-      "Runs straight from npm, so nothing is installed globally. For background submission, install globally with npm or bun and enable autosubmit.",
+      "Task Scheduler runs the job without a console window. {bunxSubmit} still sends your usage once without installing anything.",
     updateHeading: "Updating",
     macosUpdateNote:
       "Restart with {brewServices} if the background agent is running so it picks up the new binary.",
