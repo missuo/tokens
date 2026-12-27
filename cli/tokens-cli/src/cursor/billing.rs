@@ -1,11 +1,12 @@
 use super::{
-    CURSOR_HTTP_TIMEOUT, CURSOR_MAX_JSON_BYTES, CURSOR_MAX_JSON_PAGES, cursor_http_client_builder,
-    read_cursor_body_with_cap,
+    cursor_http_client_builder, read_cursor_body_with_cap, CURSOR_HTTP_TIMEOUT,
+    CURSOR_MAX_JSON_BYTES, CURSOR_MAX_JSON_PAGES,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
+use std::sync::atomic::AtomicUsize;
 use std::time::{Duration as Timeout, Instant};
 
 const ENDPOINT: &str = "https://cursor.com/api/dashboard/v2/query-billing-items";
@@ -185,7 +186,7 @@ async fn fetch_from(
     let mut windows = Windows::new(since.and_then(DateTime::from_timestamp_millis), Utc::now());
     let mut window_items = 0;
     let deadline = Instant::now() + timeout.unwrap_or(CURSOR_HTTP_TIMEOUT);
-    let mut remaining_bytes = CURSOR_MAX_JSON_BYTES;
+    let remaining_bytes = AtomicUsize::new(CURSOR_MAX_JSON_BYTES);
     let mut events = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..CURSOR_MAX_JSON_PAGES {
@@ -213,15 +214,30 @@ async fn fetch_from(
             request = request.query(&[("cursor", cursor)]);
         }
         let response = request.send().await?;
-        ensure!(
-            response.status().is_success(),
-            "Cursor billing API returned {}",
-            response.status()
-        );
+        let status = response.status();
+        ensure!(status.is_success(), "Cursor billing API returned {status}");
         let text =
-            read_cursor_body_with_cap(response, remaining_bytes, "billing items JSON").await?;
-        remaining_bytes -= text.len();
-        let page: Page = serde_json::from_str(&text).context("Invalid Cursor billing response")?;
+            read_cursor_body_with_cap(response, &remaining_bytes, "billing items JSON").await?;
+        let page: Page = match serde_json::from_str(&text) {
+            Ok(page) => page,
+            Err(error) => {
+                // Personal accounts outside unified billing get a status-only
+                // body. It is not an empty window to walk past. A present data
+                // field (even null) still requires a valid paginated response.
+                if status == reqwest::StatusCode::OK
+                    && serde_json::from_str::<Value>(&text).is_ok_and(|value| {
+                        value.get("data").is_none()
+                            && value
+                                .get("availability")
+                                .and_then(Value::as_str)
+                                .is_some_and(|status| !status.is_empty())
+                    })
+                {
+                    return Ok(json!({"usageEventsDisplay": []}).to_string());
+                }
+                return Err(error).context("Invalid Cursor billing response");
+            }
+        };
         window_items += page.data.len();
         for item in page.data {
             if let Some(event) = item.into_event()? {
@@ -308,7 +324,63 @@ impl Windows {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::mock_http::*, *};
+
+    async fn fetch_mock(status: &str, body: &str) -> Result<String> {
+        let (listener, url) = bind().await;
+        let serve = async {
+            let (socket, line, bytes) = request(&listener).await;
+            assert!(
+                line.starts_with("GET /usage?scope=user&product=cursor&"),
+                "{line}"
+            );
+            assert!(bytes.is_empty());
+            respond(socket, status, body).await;
+            let (_, extra, _) = request(&listener).await;
+            panic!("unexpected second billing request: {extra}");
+        };
+        tokio::select! {
+            result = fetch_from(&url, "fixture", Some(Timeout::from_secs(5)), None) => result,
+            () = serve => unreachable!(),
+        }
+    }
+
+    #[tokio::test]
+    async fn billing_availability_without_data_stops_after_one_request() {
+        let text = fetch_mock("200 OK", r#"{"availability":"missing_team_id"}"#)
+            .await
+            .unwrap();
+        assert_eq!(text, json!({"usageEventsDisplay": []}).to_string());
+    }
+
+    #[tokio::test]
+    async fn billing_still_rejects_invalid_pages_and_http_errors() {
+        for body in [
+            "{}",
+            "{",
+            r#"{"availability":""}"#,
+            r#"{"availability":true}"#,
+            r#"{"availability":"missing_team_id","data":[]}"#,
+            r#"{"availability":"missing_team_id","data":null,"pagination":{}}"#,
+        ] {
+            let error = fetch_mock("200 OK", body).await.unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Invalid Cursor billing response",
+                "{body}"
+            );
+        }
+        let error = fetch_mock(
+            "500 Internal Server Error",
+            r#"{"availability":"missing_team_id"}"#,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Cursor billing API returned 500 Internal Server Error"
+        );
+    }
 
     #[test]
     fn maps_billing_rows_and_preserves_nonoverlapping_legacy_usage() {
@@ -338,13 +410,11 @@ mod tests {
         );
         let mut bot = raw;
         bot["product"] = json!("grok-bot");
-        assert!(
-            serde_json::from_value::<BillingItem>(bot)
-                .unwrap()
-                .into_event()
-                .unwrap()
-                .is_none()
-        );
+        assert!(serde_json::from_value::<BillingItem>(bot)
+            .unwrap()
+            .into_event()
+            .unwrap()
+            .is_none());
 
         let mut duplicate = event.clone();
         duplicate["usageEventId"] = json!("legacy");
@@ -404,12 +474,10 @@ mod tests {
         ] {
             assert_eq!(map(item(display))["model"], id, "{display}");
         }
-        assert!(
-            serde_json::from_value::<BillingItem>(item("  "))
-                .unwrap()
-                .into_event()
-                .is_err()
-        );
+        assert!(serde_json::from_value::<BillingItem>(item("  "))
+            .unwrap()
+            .into_event()
+            .is_err());
 
         let pricing =
             tokens_core::pricing::PricingService::new(Default::default(), Default::default());
