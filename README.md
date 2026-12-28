@@ -338,12 +338,22 @@ again before every scan. A thread that is also in
 `~/.local/share/amp/threads/` is read from the sync cache only, so it is not
 counted twice. `tokens amp status` shows the CLI found and the cache.
 
-An export holds only the requests of the thread's main agent. Subagent (Task)
-and system-model requests (thread titles and the like), which Amp bills to the
-same thread, are not in it and are not counted; in one account measured, they
-were about 15% of the tokens `amp usage` reports. A first sync also misses old
-threads that ran on Amp's servers, which `amp threads list` leaves out and
-`amp threads search` finds only among the 100 most recently active.
+To include subagents, thread titles and compaction, sync also checks today and
+yesterday against `amp usage --details` in the scanner's timezone. Run
+`tokens amp sync --days 30` to backfill the last 30 days (1–365, including
+today). Each day costs one usage query. Amp allows 60 per hour across usage
+commands. If interrupted, rerun the same command without `--force` to reuse
+completed days. Only day boundaries, fetch time and model token counts go to
+`~/.config/tokens/amp-cache/daily/`.
+
+Tokens keeps thread detail and adds missing tokens to an `amp-daily-YYYY-MM-DD`
+session at local midnight. This is a daily adjustment, not a request timestamp.
+If a model's input and cache buckets disagree, its daily row replaces that
+model's thread detail for the day. If the account report is behind an export
+or a model name cannot be matched, the scan keeps just the thread data for
+that day. Without a daily report, older cloud threads can still be missing:
+`amp threads search` finds only the 100 most recently active threads that
+`amp threads list` may have missed.
 
 Pricing comes from a combination of
 [LiteLLM](https://github.com/BerriAI/litellm),

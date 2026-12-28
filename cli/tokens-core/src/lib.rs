@@ -2339,14 +2339,24 @@ fn parse_all_messages_streaming<S: MessageSink>(
         }
     }
 
-    parse_cached_lane(
-        &scan_result,
-        &mut source_cache,
-        pricing,
-        &mut all_messages,
-        ClientId::Amp,
-        sessions::amp::parse_amp_file,
-    );
+    if include_all || clients.iter().any(|c| c == "amp") {
+        let mut amp = Vec::new();
+        parse_cached_lane(
+            &scan_result,
+            &mut source_cache,
+            None,
+            &mut amp,
+            ClientId::Amp,
+            sessions::amp::parse_amp_file,
+        );
+        sessions::amp::reconcile_daily(
+            &mut amp,
+            &scanner::amp_sync_cache_root(home_dir, use_env_roots).with_file_name("daily"),
+            &BucketTimezone::from_scanner_settings(scanner_settings),
+        );
+        apply_pricing_to_messages(&mut amp, pricing);
+        all_messages.extend(amp);
+    }
 
     let codebuff_outcomes: Vec<CachedParseOutcome> = if include_codebuff {
         scan_result
@@ -4830,6 +4840,88 @@ mod tests {
             false,
             &scanner::ScannerSettings::default(),
         )
+    }
+
+    #[test]
+    fn amp_reconciles_account_usage_after_thread_cache_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_str().unwrap();
+        let threads = scanner::amp_sync_cache_root(home, false);
+        let daily = threads.with_file_name("daily");
+        std::fs::create_dir_all(&threads).unwrap();
+        std::fs::create_dir_all(&daily).unwrap();
+        std::fs::write(threads.join("T-a.json"), r#"{"id":"T-a","messages":[
+            {"role":"assistant","usage":{"timestamp":"2026-01-01T16:00:00Z","model":"claude-opus-5-6","inputTokens":4}},
+            {"role":"assistant","usage":{"timestamp":"2026-01-01T17:00:00Z","model":"group/grok-4.7","cacheCreationInputTokens":11}},
+            {"role":"assistant","usage":{"timestamp":"2026-01-02T16:00:00Z","model":"claude-opus-5-6","inputTokens":30}}
+        ]}"#).unwrap();
+        let scan = || {
+            parse_all_messages_with_pricing_with_env_strategy(
+                home,
+                &["amp".into()],
+                None,
+                false,
+                &scanner::ScannerSettings {
+                    bucket_timezone: Some("Asia/Singapore".into()),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(scan().len(), 3);
+        let save = |input| {
+            let day = sessions::amp::DailyUsage {
+                start: 1767283200000,
+                end: 1767369600000,
+                fetched: 1767370000000,
+                models: [
+                    (
+                        "Opus 5.6".into(),
+                        TokenBreakdown {
+                            input,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "Grok 4.7".into(),
+                        TokenBreakdown {
+                            input: 12,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "Haiku 5.5".into(),
+                        TokenBreakdown {
+                            output: 7,
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into(),
+            };
+            std::fs::write(
+                daily.join("2026-01-02.json"),
+                serde_json::to_vec(&day).unwrap(),
+            )
+            .unwrap();
+        };
+        save(9);
+        let rows = scan();
+        assert_eq!(rows.iter().map(|m| m.tokens.total()).sum::<i64>(), 58);
+        assert!(rows
+            .iter()
+            .any(|m| m.session_id == "T-a" && m.tokens.input == 4));
+        assert!(rows.iter().any(|m| m.model_id == "claude-opus-5-6"
+            && m.tokens.input == 5
+            && m.message_count == 0));
+        assert!(rows
+            .iter()
+            .any(|m| m.model_id == "grok-4.7" && m.tokens.input == 12));
+        assert!(rows
+            .iter()
+            .any(|m| m.model_id == "claude-haiku-5-5" && m.tokens.output == 7));
+        // A stale account snapshot must not shrink a newer thread export.
+        save(3);
+        assert_eq!(scan().iter().map(|m| m.tokens.total()).sum::<i64>(), 45);
     }
 
     fn large_prime_contents(input: i64, child_input: i64) -> String {

@@ -5,6 +5,7 @@
   "top.amp.cliNotFound": "未找到 Amp CLI。请安装 Amp 并用 `amp login` 登录。",
   "top.amp.commandFailed": "`{command}` 失败：{error}",
   "top.amp.commandTimedOut": "`{command}` 未在 {seconds} 秒内完成",
+  "top.amp.dailyFailed": "  Amp：每日同步中断，已保留缓存用量：{error}",
   "top.amp.exportOfOtherThread": "导出的是另一个 thread（{id}）",
   "top.amp.exportsFailed": "  Amp：{failed} 个 thread 导出失败，下次同步时会重试：{error}",
   "top.amp.lastSyncLabel": "上次同步：",
