@@ -71,7 +71,7 @@ function toUtcDateString(date: Date): string {
   return date.toISOString().slice(0, 10);
 }
 
-function getPeriodDateRange(
+export function getPeriodDateRange(
   period: Period,
   now: Date = new Date(),
   customFrom?: string,
@@ -121,6 +121,14 @@ function getPeriodDateRange(
     return {
       start: toUtcDateString(start),
       end: toUtcDateString(end),
+    };
+  }
+
+  if (period === "year" || period === "last-year") {
+    const year = now.getUTCFullYear() - (period === "last-year" ? 1 : 0);
+    return {
+      start: `${year}-01-01`,
+      end: period === "year" ? toUtcDateString(end) : `${year}-12-31`,
     };
   }
 

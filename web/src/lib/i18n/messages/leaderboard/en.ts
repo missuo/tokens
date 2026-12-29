@@ -26,7 +26,9 @@ const messages = {
     "yesterday": "Yesterday",
     "week": "Week",
     "month": "Month",
-    "lastMonth": "Last month"
+    "lastMonth": "Last month",
+    "year": "Year",
+    "lastYear": "Last year"
   },
   "sortBy": "Sort by",
   "sort": {

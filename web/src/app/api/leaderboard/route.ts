@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getLeaderboardData } from "@/lib/leaderboard/getLeaderboard";
-import type { Period, SortBy } from "@/lib/leaderboard/types";
+import { VALID_PERIODS, type Period, type SortBy } from "@/lib/leaderboard/types";
 import {
   isValidDateString,
   parseCustomDateRange,
@@ -8,15 +8,6 @@ import {
 
 export const revalidate = 60;
 
-const VALID_PERIODS: Period[] = [
-  "all",
-  "month",
-  "last-month",
-  "week",
-  "today",
-  "yesterday",
-  "custom",
-];
 const VALID_SORT_BY: SortBy[] = ["tokens", "cost"];
 
 function parseIntSafe(value: string | null, defaultValue: number): number {
