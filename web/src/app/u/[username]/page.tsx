@@ -122,15 +122,15 @@ export async function generateMetadata({ params }: { params: Promise<{ username:
   // the catalogue: `formatNumber` needs the number, not a slot it would have to
   // re-parse.
   const shareDescription = stats
-    ? t(rank != null ? "meta.statsWithRank" : "meta.statsNoRank", {
+    ? t(rank != null ? "profile.meta.statsWithRank" : "profile.meta.statsNoRank", {
         tokens: formatNumber(stats.totalTokens, true, locale),
         cost: formatCurrency(stats.totalCost, true, locale),
         rank: rank ?? 0,
       })
-    : t("meta.description", { handle });
+    : t("profile.meta.description", { handle });
 
   return {
-    title: t("meta.title", { handle }),
+    title: t("profile.meta.title", { handle }),
     description: shareDescription,
     openGraph: {
       title: shareTitle,
