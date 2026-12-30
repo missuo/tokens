@@ -1224,6 +1224,11 @@ const SHARED_PARSER_FAMILIES: &[SharedParserFamily] = &[
             // including zero.
             (ClientId::MiMoCode, 2),
             (ClientId::Kilo, 0),
+            // Zhanlu (湛卢) is an OpenCode fork; it reads its SQLite store
+            // through the same `opencode_schema` driver with
+            // `OpenCodeSchemaConfig::zhanlu`. New client, nothing cached
+            // before it.
+            (ClientId::Zhanlu, 0),
         ],
     },
     SharedParserFamily {
@@ -1638,6 +1643,7 @@ fn parser_version(client: ClientId) -> u32 {
         | ClientId::OpenCode
         | ClientId::MiMoCode
         | ClientId::Kilo
+        | ClientId::Zhanlu
         | ClientId::CodeBuddy
         | ClientId::WorkBuddy
         | ClientId::Codebuff
@@ -5190,6 +5196,7 @@ mod tests {
                     (ClientId::OpenCode, 2),
                     (ClientId::MiMoCode, 2),
                     (ClientId::Kilo, 0),
+                    (ClientId::Zhanlu, 0),
                 ],
             ),
             (

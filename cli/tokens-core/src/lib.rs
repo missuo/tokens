@@ -1357,11 +1357,37 @@ fn parse_all_messages_streaming<S: MessageSink>(
     /// generic parse closure never sees, plus the mark the previous scan left
     /// on the entry. Codex has its own loader for the same reason.
     fn load_or_parse_opencode_sqlite_source(
+        client: ClientId,
         path: &Path,
         source_cache: &message_cache::SourceMessageCache,
         pricing: Option<&pricing::PricingService>,
     ) -> CachedParseOutcome {
-        let identity = message_cache::CacheIdentity::for_client(ClientId::OpenCode);
+        debug_assert!(matches!(client, ClientId::OpenCode | ClientId::Zhanlu));
+        let identity = message_cache::CacheIdentity::for_client(client);
+
+        fn scan_full(
+            client: ClientId,
+            path: &Path,
+        ) -> sessions::opencode_schema::OpenCodeSchemaScan {
+            match client {
+                ClientId::Zhanlu => sessions::zhanlu::scan_zhanlu_sqlite(path),
+                _ => sessions::opencode::scan_opencode_sqlite(path),
+            }
+        }
+
+        fn scan_incremental(
+            client: ClientId,
+            path: &Path,
+            state: &sessions::opencode_schema::OpenCodeIncrementalState,
+            cached_messages: Vec<UnifiedMessage>,
+        ) -> Option<sessions::opencode_schema::OpenCodeSchemaScan> {
+            match client {
+                ClientId::Zhanlu => {
+                    sessions::zhanlu::rescan_zhanlu_sqlite(path, state, cached_messages)
+                }
+                _ => sessions::opencode::rescan_opencode_sqlite(path, state, cached_messages),
+            }
+        }
 
         fn finish(
             identity: message_cache::CacheIdentity,
@@ -1403,7 +1429,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 identity,
                 path,
                 None,
-                sessions::opencode::scan_opencode_sqlite(path),
+                scan_full(client, path),
                 pricing,
             );
         };
@@ -1447,7 +1473,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
             ) {
                 let state = state.clone();
                 if let Some(scan) =
-                    sessions::opencode::rescan_opencode_sqlite(path, &state, entry.messages)
+                    scan_incremental(client, path, &state, entry.messages)
                 {
                     return finish(identity, path, Some(fingerprint), scan, pricing);
                 }
@@ -1458,7 +1484,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
             identity,
             path,
             Some(fingerprint),
-            sessions::opencode::scan_opencode_sqlite(path),
+            scan_full(client, path),
             pricing,
         )
     }
@@ -1811,7 +1837,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
             messages,
             cache_entry,
             ..
-        } = load_or_parse_opencode_sqlite_source(db_path, &source_cache, pricing);
+        } = load_or_parse_opencode_sqlite_source(ClientId::OpenCode, db_path, &source_cache, pricing);
 
         // Dedup across channel-suffixed dbs: the same session can end up in
         // both `opencode.db` and `opencode-<channel>.db` if the user
@@ -1911,6 +1937,43 @@ fn parse_all_messages_streaming<S: MessageSink>(
         }
     }
     all_messages.extend(opencode_messages);
+
+    // Parse Zhanlu (湛卢): an OpenCode fork that keeps OpenCode's SQLite schema
+    // under its own data dir (`~/.local/share/zhanlu/zhanlu*.db`). It has no
+    // legacy JSON store, and its databases were never part of the OpenCode
+    // lane, so no cross-client dedup is needed.
+    let mut zhanlu_seen: HashSet<String> = HashSet::new();
+    let mut zhanlu_messages: Vec<UnifiedMessage> = Vec::new();
+    for db_path in &scan_result.zhanlu_dbs {
+        let CachedParseOutcome {
+            messages,
+            cache_entry,
+            ..
+        } = load_or_parse_opencode_sqlite_source(
+            ClientId::Zhanlu,
+            db_path,
+            &source_cache,
+            pricing,
+        );
+
+        // Dedup across channel-suffixed dbs: the same session can end up in
+        // both `zhanlu.db` and `zhanlu-<channel>.db` if the user switches
+        // channels mid-session. `discover_zhanlu_dbs` returns paths in sorted
+        // order, so the first-seen copy is deterministic.
+        for message in messages {
+            if let Some(key) = message.dedup_key.as_ref() {
+                if !zhanlu_seen.insert(key.clone()) {
+                    continue;
+                }
+            }
+            zhanlu_messages.push(message);
+        }
+
+        if let Some(entry) = cache_entry {
+            source_cache.insert(entry);
+        }
+    }
+    all_messages.extend(zhanlu_messages);
 
     // Parse MiMo Code: SQLite database(s)
     // OpenCode is the largest lane; release it before MiMo Code starts.

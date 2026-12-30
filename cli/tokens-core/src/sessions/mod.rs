@@ -76,6 +76,7 @@ pub mod warp;
 pub mod workbuddy;
 pub mod zcode;
 pub mod zed;
+pub mod zhanlu;
 
 use crate::TokenBreakdown;
 

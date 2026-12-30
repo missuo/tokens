@@ -951,6 +951,7 @@ pub enum ClientFilter {
     Alma,
     #[value(name = "new-api")]
     NewApi,
+    Zhanlu,
     Synthetic,
 }
 
@@ -1028,6 +1029,7 @@ impl ClientFilter {
             Self::Raven => "raven",
             Self::Alma => "alma",
             Self::NewApi => "new-api",
+            Self::Zhanlu => "zhanlu",
             Self::Synthetic => "synthetic",
         }
     }
@@ -1108,6 +1110,7 @@ impl ClientFilter {
             Self::Raven => Some(ClientId::Raven),
             Self::Alma => Some(ClientId::Alma),
             Self::NewApi => Some(ClientId::NewApi),
+            Self::Zhanlu => Some(ClientId::Zhanlu),
             Self::Synthetic => None,
         }
     }
@@ -1184,6 +1187,7 @@ impl ClientFilter {
             ClientId::Raven => Self::Raven,
             ClientId::Alma => Self::Alma,
             ClientId::NewApi => Self::NewApi,
+            ClientId::Zhanlu => Self::Zhanlu,
         }
     }
 
@@ -4741,6 +4745,24 @@ mod client_filter_tests {
             filter.to_client_id().map(|client| client.as_str()),
             Some("new-api")
         );
+    }
+
+    #[test]
+    fn zhanlu_is_a_first_class_filter() {
+        assert!(super::default_submit_clients().contains(&"zhanlu".to_string()));
+        let filter = ClientFilter::from_filter_str("zhanlu").expect("zhanlu filter");
+        assert_eq!(filter, ClientFilter::Zhanlu);
+        assert_eq!(filter.as_filter_str(), "zhanlu");
+        assert_eq!(
+            filter.to_client_id().map(|client| client.as_str()),
+            Some("zhanlu")
+        );
+        assert_eq!(
+            ClientFilter::from_client_id(tokens_core::ClientId::Zhanlu),
+            ClientFilter::Zhanlu
+        );
+        let parsed = ClientFilter::from_str("zhanlu", true).expect("clap value");
+        assert_eq!(parsed, ClientFilter::Zhanlu);
     }
 
     #[test]

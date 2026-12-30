@@ -101,6 +101,7 @@ export const SOURCE_DISPLAY_NAMES: Record<ClientType, string> = {
   "raycast-agents": "Raycast Agents",
   alma: "Alma",
   "new-api": "New API",
+  zhanlu: "湛卢",
 };
 
 // Client logos, served from this deployment rather than hotlinked.
@@ -191,6 +192,8 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   "raycast-agents": `${GITHUB_CDN_BASE}/client-raycast-agents.png`,
   alma: `${GITHUB_CDN_BASE}/client-generic.svg`,
   "new-api": `${GITHUB_CDN_BASE}/client-generic.svg`,
+  // Zhanlu (湛卢) app mark, committed with the client registration.
+  zhanlu: `${GITHUB_CDN_BASE}/client-zhanlu.png`,
 };
 
 export const SOURCE_COLORS: Record<ClientType, string> = {
@@ -263,12 +266,13 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
   "raycast-agents": "#E63946",
   alma: "#6D5EF6",
   "new-api": "#0E7490",
+  zhanlu: "#7A5CFF",
 };
 
 /**
  * Every client the CLI scans, in display order.
  *
- * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 64 entries,
+ * Mirrors `define_clients!` in `cli/tokens-core/src/clients.rs` — 65 entries,
  * excluding the two filter-only aliases (`synthetic`, `9router`) that have no
  * scan path of their own. Kept as an explicit list rather than derived from
  * SOURCE_DISPLAY_NAMES, which also carries those aliases and legacy keys.
@@ -341,6 +345,7 @@ export const SUPPORTED_CLIENTS: readonly ClientType[] = [
   "workbuddy",
   "zcode",
   "zed",
+  "zhanlu",
 ] as const;
 
 // Install command. Shared so the docs page and the local viewer cannot drift —

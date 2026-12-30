@@ -298,6 +298,19 @@ impl OpenCodeSchemaConfig {
         }
     }
 
+    /// Zhanlu (湛卢) is an OpenCode fork that writes OpenCode's SQLite schema
+    /// (v1 `message` + v2 `session_message` tables) into its own XDG data
+    /// dir. It keeps OpenCode's query set, dual-schema handling and
+    /// incremental marks; only the client identity differs.
+    pub(crate) const fn zhanlu() -> Self {
+        Self {
+            query_groups: OPENCODE_QUERY_GROUPS,
+            dual_schema: true,
+            incremental_groups: Some(OPENCODE_INCREMENTAL_GROUPS),
+            ..Self::base("zhanlu")
+        }
+    }
+
     pub(crate) const fn micode() -> Self {
         Self {
             query_groups: MICODE_QUERY_GROUPS,
