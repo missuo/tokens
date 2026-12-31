@@ -186,7 +186,7 @@ Tokens automatically detects these clients once they have written sessions.
 | Grok Build | `~/.grok/sessions/*/*/updates.jsonl`, `~/.grok/agent-host/sessions/*/usage.json`, and `~/.grok/logs/unified.jsonl` (override with `GROK_HOME`) |
 | [Mistral Vibe](https://github.com/mistralai/mistral-vibe) (`--client vibe`) | `~/.vibe/logs/session/unified/<sessionId>/` (override with `VIBE_HOME`). Both `vibe` and `vibe-acp` write usage to `journal/*.jsonl`. Dates come from the matching generation manifest or, if unavailable, session metadata. |
 | [Raven](https://github.com/EverMind-AI/Raven) | `$RAVEN_HOME/telemetry/usage-*.jsonl` (defaults to `~/.raven/telemetry/usage-*.jsonl`) |
-| [Ada](https://github.com/miantiao-me/ada) | `$ADA_DB`, or `$XDG_DATA_HOME/ada/ada.db` (default `~/.local/share/ada/ada.db`). Counts saved replies, context compactions, reviews and session-bound plugin calls, including sub-agents. Forked and cloned calls count once. |
+| [Ada](https://github.com/miantiao-me/ada) | `$ADA_DB`, or `$XDG_DATA_HOME/ada/ada.db` (default `~/.local/share/ada/ada.db`). Counts saved replies, titles, context compactions, reviews and session-bound plugin calls, including sub-agents. Calls with the same message ID count once across forks and clones. |
 | [Alma](https://alma.now/) | `~/Library/Application Support/alma/chat_threads.db` (macOS), `%APPDATA%\alma\chat_threads.db` (Windows), `$XDG_CONFIG_HOME/alma/chat_threads.db` (Linux desktop), or `$ALMA_DATA_DIR/chat_threads.db` / `$XDG_DATA_HOME/alma/chat_threads.db` (`alma-server`). Reads both `usage_records` and `aux_usage_records`. |
 
 </details>
@@ -195,6 +195,18 @@ Tokens automatically detects these clients once they have written sessions.
 apps, Projects included, are not counted: the apps keep no local per-message
 token counts, and tokens does not read your claude.ai account. Claude Code on
 the web is covered separately, see [Cloud agent sessions](#cloud-agent-sessions).
+
+### Ada session cleanup
+
+Local reports count only calls with a message ID in the selected Ada database.
+After `ada clean --days 30 --delete`, a call still counts if a fork or clone retains it.
+Normal submissions preserve previously uploaded totals when local usage drops.
+
+To update a profile after cleanup, preview a replacement on the original device.
+Choose a date range that includes the removed days and at least one remaining
+Ada call. For example, to reconcile November 2026, run
+`tokens submit --client ada --replace --since 2026-11-01 --until 2026-11-30 --dry-run`.
+Remove `--dry-run` to replace Ada totals and clear missing Ada days in that range.
 
 ### Codex through Magpie
 

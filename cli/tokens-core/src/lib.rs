@@ -7897,22 +7897,26 @@ mod tests {
                  "cache_read_input_tokens":60,"cache_creation_input_tokens":10}}' AS BLOB)),
                ('b','child',1756548002000000000,'assistant',15,6,
                  '{"message_id":"m_2","src":"openai-completions|openrouter/vendor/model"}'),
-               ('c','root',1756548003000000000,'compaction',30,3,'{"usage":{"input_tokens":30}}'),
+               ('c','root',1756548003000000000,'compaction',30,3,
+                 '{"message_id":"m_4","model":"summary","src":"openai-completions|openai/summary"}'),
                ('d','root',1756548004000000000,'agent_report',15,6,'{}'),
-               ('e','root',1756548005000000000,'assistant',99,1,'{"model":"mock"}'),
+               ('e','root',1756548005000000000,'assistant',99,1,'{"message_id":"m_mock","model":"mock"}'),
                ('f','root',1756548006000000000,'assistant',10,9,'malformed'),
                ('g','root',1756548007000000000,'user',10,9,'{}'),
                ('h','root',1756548008000000000,'model_usage',40,1,
-                 '{"message_id":"m_3","role":"reviewer","src":"system-one|cloudflare/clef-flash"}');
+                 '{"message_id":"m_3","role":"reviewer","src":"system-one|cloudflare/clef-flash"}'),
+               ('i','root',1756548008000000000,'model_usage',40,1,
+                 '{"message_id":"m_5","role":"title","src":"openai-completions|openai/mini"}'),
+               ('j','root',1756548009000000000,'compaction',30,3,'{"model":"missing-id"}');
                INSERT INTO events SELECT 'copy-'||id,'copy',ts_ns,kind,tokens_in,tokens_out,payload
-                 FROM events WHERE id IN ('a','c','h');"#,
+                 FROM events WHERE id IN ('a','c','h','i');"#,
         )
         .unwrap();
         let scan = || {
             parse_all_messages_with_pricing(home.path().to_str().unwrap(), &["ada".into()], None)
         };
         let rows = scan();
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 5);
         let reply = rows
             .iter()
             .find(|m| m.model_id == "claude-opus-4-6")
@@ -7929,11 +7933,12 @@ mod tests {
         assert_eq!(child.provider_id, "openrouter");
         let review = rows.iter().find(|m| m.model_id == "clef-flash").unwrap();
         assert_eq!(review.provider_id, "cloudflare");
-        assert_eq!(rows.iter().map(|m| m.tokens.total()).sum::<i64>(), 207);
+        assert!(rows.iter().any(|m| m.model_id == "mini"));
+        assert_eq!(rows.iter().map(|m| m.tokens.total()).sum::<i64>(), 248);
 
         conn.execute("DELETE FROM events WHERE session_id != 'copy'", [])
             .unwrap();
-        assert_eq!(scan().len(), 3);
+        assert_eq!(scan().len(), 4);
         conn.execute("DELETE FROM events", []).unwrap();
         assert!(scan().is_empty());
     }
