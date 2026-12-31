@@ -3351,6 +3351,26 @@ fn parse_all_messages_streaming<S: MessageSink>(
         }
     }
 
+    let mut ada_seen = HashSet::new();
+    for db_path in scan_result.get(ClientId::Ada) {
+        let outcome = load_or_parse_sqlite_source(
+            message_cache::CacheIdentity::for_client(ClientId::Ada),
+            db_path,
+            &source_cache,
+            pricing,
+            sessions::ada::parse_ada_sqlite,
+        );
+        all_messages.extend(
+            outcome
+                .messages
+                .into_iter()
+                .filter(|message| should_keep_deduped_message(&mut ada_seen, message)),
+        );
+        if let Some(entry) = outcome.cache_entry {
+            source_cache.insert(entry);
+        }
+    }
+
     let mut alma_seen = HashSet::new();
     for db_path in scan_result.alma_db_paths() {
         let outcome = load_or_parse_sqlite_source(
@@ -7855,6 +7875,63 @@ mod tests {
         assert_eq!(warm.len(), 1);
         assert_eq!(warm[0].dedup_key.as_deref(), Some("msg-aaa"));
         assert_eq!(total_output_tokens(&warm), 50);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn ada_counts_calls_once_and_rescans_after_cleanup() {
+        let home = tempfile::tempdir().unwrap();
+        let _env = redirect_cache_home(home.path());
+        let db = home.path().join(".local/share/ada/ada.db");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            r#"PRAGMA journal_mode=WAL;
+               PRAGMA wal_autocheckpoint=0;
+               CREATE TABLE events (id TEXT PRIMARY KEY, session_id TEXT, ts_ns INTEGER,
+                                    kind TEXT, tokens_in INTEGER, tokens_out INTEGER, payload BLOB);
+               INSERT INTO events VALUES
+               ('a','root',1756548001123456789,'assistant',100,12,CAST('{
+                 "message_id":"m_1","model":"claude-opus-4-6","src":"anthropic-messages|anthropic/alias",
+                 "content":[{"text":"private"}],"usage":{"cost_usd":0.015,
+                 "cache_read_input_tokens":60,"cache_creation_input_tokens":10}}' AS BLOB)),
+               ('b','child',1756548002000000000,'assistant',15,6,
+                 '{"message_id":"m_2","src":"openai-completions|openrouter/vendor/model"}'),
+               ('c','root',1756548003000000000,'compaction',30,3,'{"usage":{"input_tokens":30}}'),
+               ('d','root',1756548004000000000,'agent_report',15,6,'{}'),
+               ('e','root',1756548005000000000,'assistant',99,1,'{"model":"mock"}'),
+               ('f','root',1756548006000000000,'assistant',10,9,'malformed'),
+               ('g','root',1756548007000000000,'user',10,9,'{}');
+               INSERT INTO events SELECT 'copy-'||id,'copy',ts_ns,kind,tokens_in,tokens_out,payload
+                 FROM events WHERE id IN ('a','c');"#,
+        )
+        .unwrap();
+        let scan = || {
+            parse_all_messages_with_pricing(home.path().to_str().unwrap(), &["ada".into()], None)
+        };
+        let rows = scan();
+        assert_eq!(rows.len(), 3);
+        let reply = rows
+            .iter()
+            .find(|m| m.model_id == "claude-opus-4-6")
+            .unwrap();
+        assert_eq!(reply.timestamp, 1_756_548_001_123);
+        assert_eq!(reply.provider_id, "anthropic");
+        assert_eq!(reply.tokens.input, 30);
+        assert_eq!(reply.tokens.cache_read, 60);
+        assert_eq!(reply.tokens.cache_write, 10);
+        assert_eq!(reply.tokens.total(), 112);
+        assert_eq!(reply.cost, 0.015);
+        let child = rows.iter().find(|m| m.session_id == "child").unwrap();
+        assert_eq!(child.model_id, "vendor/model");
+        assert_eq!(child.provider_id, "openrouter");
+        assert_eq!(rows.iter().map(|m| m.tokens.total()).sum::<i64>(), 166);
+
+        conn.execute("DELETE FROM events WHERE session_id != 'copy'", [])
+            .unwrap();
+        assert_eq!(scan().len(), 2);
+        conn.execute("DELETE FROM events", []).unwrap();
+        assert!(scan().is_empty());
     }
 
     #[test]

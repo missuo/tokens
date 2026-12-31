@@ -100,6 +100,7 @@ export const SOURCE_DISPLAY_NAMES: Record<ClientType, string> = {
   raven: "Raven",
   "raycast-agents": "Raycast Agents",
   alma: "Alma",
+  ada: "Ada",
   "new-api": "New API",
 };
 
@@ -190,6 +191,7 @@ export const SOURCE_LOGOS: Record<ClientType, string> = {
   raven: `${GITHUB_CDN_BASE}/client-raven.png`,
   "raycast-agents": `${GITHUB_CDN_BASE}/client-raycast-agents.png`,
   alma: `${GITHUB_CDN_BASE}/client-generic.svg`,
+  ada: `${GITHUB_CDN_BASE}/client-ada.svg`,
   "new-api": `${GITHUB_CDN_BASE}/client-generic.svg`,
 };
 
@@ -262,6 +264,7 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
   raven: "#7C3AED",
   "raycast-agents": "#E63946",
   alma: "#6D5EF6",
+  ada: "#7842C5",
   "new-api": "#0E7490",
 };
 
@@ -274,6 +277,7 @@ export const SOURCE_COLORS: Record<ClientType, string> = {
  * SOURCE_DISPLAY_NAMES, which also carries those aliases and legacy keys.
  */
 export const SUPPORTED_CLIENTS: readonly ClientType[] = [
+  "ada",
   "alma",
   "amp",
   "antigravity",

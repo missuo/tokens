@@ -71,6 +71,7 @@ export const SUPPORTED_CLIENT_TYPES = [
   "raven",
   "raycast-agents",
   "alma",
+  "ada",
   "new-api",
 ] as const;
 

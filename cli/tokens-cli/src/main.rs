@@ -949,6 +949,7 @@ pub enum ClientFilter {
     Vibe,
     Raven,
     Alma,
+    Ada,
     #[value(name = "new-api")]
     NewApi,
     Synthetic,
@@ -1027,6 +1028,7 @@ impl ClientFilter {
             Self::Vibe => "vibe",
             Self::Raven => "raven",
             Self::Alma => "alma",
+            Self::Ada => "ada",
             Self::NewApi => "new-api",
             Self::Synthetic => "synthetic",
         }
@@ -1107,6 +1109,7 @@ impl ClientFilter {
             Self::Vibe => Some(ClientId::Vibe),
             Self::Raven => Some(ClientId::Raven),
             Self::Alma => Some(ClientId::Alma),
+            Self::Ada => Some(ClientId::Ada),
             Self::NewApi => Some(ClientId::NewApi),
             Self::Synthetic => None,
         }
@@ -1183,6 +1186,7 @@ impl ClientFilter {
             ClientId::Vibe => Self::Vibe,
             ClientId::Raven => Self::Raven,
             ClientId::Alma => Self::Alma,
+            ClientId::Ada => Self::Ada,
             ClientId::NewApi => Self::NewApi,
         }
     }

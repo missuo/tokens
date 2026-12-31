@@ -830,6 +830,7 @@ pub fn scan_directory(root: &str, pattern: &str) -> Vec<PathBuf> {
                 "state.db" => file_name == "state.db",
                 "threads.db" => file_name == "threads.db",
                 "chat_threads.db" => file_name == "chat_threads.db",
+                "ada.db" => file_name == "ada.db",
                 // Antigravity CLI conversation databases. `ends_with(".db")`
                 // naturally rejects the `.db-wal`/`.db-shm`/`.db-journal`
                 // sidecars SQLite writes alongside the main file.
@@ -2829,6 +2830,7 @@ fn scan_all_clients_with_env_strategy_inner(
                 | ClientId::NewApi
                 | ClientId::Mizar
                 | ClientId::Alma
+                | ClientId::Ada
         ) {
             continue;
         }
@@ -3558,6 +3560,24 @@ fn scan_all_clients_with_env_strategy_inner(
         }
     }
 
+    if enabled.contains(&ClientId::Ada) {
+        // ADA_DB selects one file, which can have a different name.
+        let database = use_env_roots
+            .then(|| std::env::var_os("ADA_DB"))
+            .flatten()
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                ClientId::Ada
+                    .data()
+                    .resolve_path_with_env_strategy(home_dir, use_env_roots)
+                    .into()
+            });
+        if database.is_file() {
+            result.get_mut(ClientId::Ada).push(database);
+        }
+    }
+
     if enabled.contains(&ClientId::Alma) {
         let mut alma_candidates: Vec<PathBuf> = Vec::new();
         if use_env_roots {
@@ -4055,6 +4075,33 @@ mod tests {
     use std::fs::{self, File};
     use std::io::Write;
     use tempfile::TempDir;
+
+    #[test]
+    #[serial]
+    fn ada_prefers_explicit_database_and_respects_isolated_home() {
+        let mut env = EnvGuard::capture(&["ADA_DB", "XDG_DATA_HOME", "TOKENS_EXTRA_DIRS"]);
+        env.remove("TOKENS_EXTRA_DIRS");
+        let home = TempDir::new().unwrap();
+        let root = home.path();
+        let custom = root.join("custom.sqlite");
+        let xdg = root.join("xdg/ada/ada.db");
+        let default = root.join(".local/share/ada/ada.db");
+        for path in [&custom, &xdg, &default] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            File::create(path).unwrap();
+        }
+        env.set("ADA_DB", &custom);
+        env.set("XDG_DATA_HOME", root.join("xdg"));
+        let scan = |use_env| {
+            scan_all_clients_with_env_strategy(root.to_str().unwrap(), &["ada".into()], use_env)
+                .get(ClientId::Ada)
+                .clone()
+        };
+        assert_eq!(scan(true), [custom]);
+        assert_eq!(scan(false), [default]);
+        env.remove("ADA_DB");
+        assert_eq!(scan(true), [xdg]);
+    }
 
     fn scan_without_extra_dirs(home_dir: &str, clients: &[String]) -> ScanResult {
         let mut extra = EnvGuard::capture(&["TOKENS_EXTRA_DIRS", "TOKENS_HEADLESS_DIR"]);
