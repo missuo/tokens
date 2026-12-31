@@ -186,7 +186,7 @@ Tokens automatically detects these clients once they have written sessions.
 | Grok Build | `~/.grok/sessions/*/*/updates.jsonl`, `~/.grok/agent-host/sessions/*/usage.json`, and `~/.grok/logs/unified.jsonl` (override with `GROK_HOME`) |
 | [Mistral Vibe](https://github.com/mistralai/mistral-vibe) (`--client vibe`) | `~/.vibe/logs/session/unified/<sessionId>/` (override with `VIBE_HOME`). Both `vibe` and `vibe-acp` write usage to `journal/*.jsonl`. Dates come from the matching generation manifest or, if unavailable, session metadata. |
 | [Raven](https://github.com/EverMind-AI/Raven) | `$RAVEN_HOME/telemetry/usage-*.jsonl` (defaults to `~/.raven/telemetry/usage-*.jsonl`) |
-| [Ada](https://github.com/miantiao-me/ada) | `$ADA_DB`, or `$XDG_DATA_HOME/ada/ada.db` (default `~/.local/share/ada/ada.db`). Counts saved replies and context compactions, including sub-agents. Forked and cloned calls count once. |
+| [Ada](https://github.com/miantiao-me/ada) | `$ADA_DB`, or `$XDG_DATA_HOME/ada/ada.db` (default `~/.local/share/ada/ada.db`). Counts saved replies, context compactions, reviews and session-bound plugin calls, including sub-agents. Forked and cloned calls count once. |
 | [Alma](https://alma.now/) | `~/Library/Application Support/alma/chat_threads.db` (macOS), `%APPDATA%\alma\chat_threads.db` (Windows), `$XDG_CONFIG_HOME/alma/chat_threads.db` (Linux desktop), or `$ALMA_DATA_DIR/chat_threads.db` / `$XDG_DATA_HOME/alma/chat_threads.db` (`alma-server`). Reads both `usage_records` and `aux_usage_records`. |
 
 </details>

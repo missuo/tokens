@@ -1,5 +1,5 @@
-//! Ada stores one event per reply or context compaction. A sub-agent has its
-//! own session, so its parent's tool result and report must not be counted.
+//! Ada saves usage with replies and compactions, and separately for reviews
+//! and plugins. A sub-agent has its own session, so skip its parent's report.
 
 use super::utils::{resolved_provider, split_inclusive_usage, sqlite_for_each_row};
 use super::UnifiedMessage;
@@ -11,7 +11,7 @@ const USAGE: &str = r#"
     WITH calls AS (
         SELECT session_id, ts_ns, kind, tokens_in, tokens_out, CAST(payload AS TEXT) AS data
         FROM events
-        WHERE kind IN ('assistant', 'compaction') AND ts_ns > 0
+        WHERE kind IN ('assistant', 'compaction', 'model_usage') AND ts_ns > 0
           AND (tokens_in > 0 OR tokens_out > 0)
           AND json_valid(CAST(payload AS TEXT))
     )

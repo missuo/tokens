@@ -7901,16 +7901,18 @@ mod tests {
                ('d','root',1756548004000000000,'agent_report',15,6,'{}'),
                ('e','root',1756548005000000000,'assistant',99,1,'{"model":"mock"}'),
                ('f','root',1756548006000000000,'assistant',10,9,'malformed'),
-               ('g','root',1756548007000000000,'user',10,9,'{}');
+               ('g','root',1756548007000000000,'user',10,9,'{}'),
+               ('h','root',1756548008000000000,'model_usage',40,1,
+                 '{"message_id":"m_3","role":"reviewer","src":"system-one|cloudflare/clef-flash"}');
                INSERT INTO events SELECT 'copy-'||id,'copy',ts_ns,kind,tokens_in,tokens_out,payload
-                 FROM events WHERE id IN ('a','c');"#,
+                 FROM events WHERE id IN ('a','c','h');"#,
         )
         .unwrap();
         let scan = || {
             parse_all_messages_with_pricing(home.path().to_str().unwrap(), &["ada".into()], None)
         };
         let rows = scan();
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
         let reply = rows
             .iter()
             .find(|m| m.model_id == "claude-opus-4-6")
@@ -7925,11 +7927,13 @@ mod tests {
         let child = rows.iter().find(|m| m.session_id == "child").unwrap();
         assert_eq!(child.model_id, "vendor/model");
         assert_eq!(child.provider_id, "openrouter");
-        assert_eq!(rows.iter().map(|m| m.tokens.total()).sum::<i64>(), 166);
+        let review = rows.iter().find(|m| m.model_id == "clef-flash").unwrap();
+        assert_eq!(review.provider_id, "cloudflare");
+        assert_eq!(rows.iter().map(|m| m.tokens.total()).sum::<i64>(), 207);
 
         conn.execute("DELETE FROM events WHERE session_id != 'copy'", [])
             .unwrap();
-        assert_eq!(scan().len(), 2);
+        assert_eq!(scan().len(), 3);
         conn.execute("DELETE FROM events", []).unwrap();
         assert!(scan().is_empty());
     }
