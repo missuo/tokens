@@ -340,8 +340,9 @@ pub struct GraphResult {
 }
 
 /// Token-bearing usage submitted at zero cost because it cannot be priced
-/// authoritatively. The containing day is marked cost-incomplete so the server
-/// treats that amount as a floor rather than lowering a previously stored cost.
+/// authoritatively. In a submission graph the containing day is also marked
+/// cost-incomplete so the server treats that amount as a floor rather than
+/// lowering a previously stored cost.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnpricedSubmissionUsage {
     pub provider_id: String,
@@ -3966,7 +3967,25 @@ impl<'a> GraphSink<'a> {
         let batch = std::mem::take(&mut self.buffer);
 
         let batch = match self.requirement {
-            GraphPricingRequirement::Lenient => batch,
+            // Estimates keep their cost here. Usage that ends up at $0 because
+            // nothing prices it is still listed, so the caller can say so.
+            GraphPricingRequirement::Lenient => {
+                if let Some(pricing) = self.pricing {
+                    for message in &batch {
+                        if message.cost == 0.0 && is_unpriced(pricing, message) {
+                            let entry = self
+                                .unpriced_usage
+                                .entry((message.provider_id.clone(), message.model_id.clone()))
+                                .or_insert_with(|| (0, 0, unpriced_reason(pricing, message)));
+                            entry.0 = entry
+                                .0
+                                .saturating_add(message.message_count.max(0) as usize);
+                            entry.1 = entry.1.saturating_add(message.tokens.total());
+                        }
+                    }
+                }
+                batch
+            }
             GraphPricingRequirement::Submission => {
                 let (mut submitted, zeroed, unpriced_usage, incomplete_cost_dates) =
                     prepare_submission_pricing(batch, self.pricing);
@@ -4031,7 +4050,10 @@ impl<'a> GraphSink<'a> {
         unpriced_submission_usage
             .sort_by(|a, b| (&a.provider_id, &a.model_id).cmp(&(&b.provider_id, &b.model_id)));
 
-        require_trustworthy_unpriced_usage(self.pricing, &unpriced_submission_usage)?;
+        // A local report without any pricing data still has tokens to show.
+        if matches!(self.requirement, GraphPricingRequirement::Submission) {
+            require_trustworthy_unpriced_usage(self.pricing, &unpriced_submission_usage)?;
+        }
         if let Some(failure) = self.failure {
             return Err(failure);
         }
@@ -4186,6 +4208,55 @@ fn pricing_covers_message(pricing: &pricing::PricingService, message: &UnifiedMe
         .is_none_or(|tier| pricing.service_rate(message, tier).is_some())
 }
 
+fn is_unpriced(pricing: &pricing::PricingService, message: &UnifiedMessage) -> bool {
+    has_positive_token_usage(&message.tokens)
+        && !message.has_authoritative_cost()
+        && !pricing_covers_message(pricing, message)
+}
+
+/// Why [`is_unpriced`] usage has no price, in the words shown to the user.
+fn unpriced_reason(pricing: &pricing::PricingService, message: &UnifiedMessage) -> &'static str {
+    use pricing::lookup::SubmissionSafetyGap;
+
+    // Resolution is consulted before the routing-label reason, not
+    // after. `custom-pricing.json` is read first by
+    // `lookup_with_source_and_provider`, and stating a rate for `auto`
+    // there is the user asserting the label does name something for
+    // them — the escape hatch `lookup::ROUTING_LABELS` documents.
+    // Checking the label first told that user their label "has no
+    // authoritative model-to-price mapping" while their own file held
+    // one, hiding the fixable gap (a bucket their entry omits).
+    // Nothing regresses for unpriced labels: the resolver refuses
+    // routing labels outright, so with no custom entry this returns
+    // None and the routing-label reason still applies.
+    let resolution = pricing.resolve_for_usage_with_provider(
+        &message.model_id,
+        Some(&message.provider_id),
+        &message.tokens,
+    );
+    // The gap is read from the resolution that made the row
+    // unpublishable rather than restated here: a lookup with a single
+    // candidate is unsafe for not naming the model, and reporting it
+    // as ambiguous across candidates would describe a disagreement
+    // that never happened.
+    let safety_gap = resolution
+        .as_ref()
+        .and_then(|result| result.evidence.submission_safety_gap());
+    if let Some(gap) = safety_gap {
+        match gap {
+            SubmissionSafetyGap::PriceDisagreement => AMBIGUOUS_MODEL_PRICING_REASON,
+            SubmissionSafetyGap::UnverifiedModelIdentity => UNVERIFIED_MODEL_IDENTITY_REASON,
+            SubmissionSafetyGap::UnverifiedProviderIdentity => UNVERIFIED_PROVIDER_IDENTITY_REASON,
+        }
+    } else if resolution.is_some() {
+        INCOMPLETE_MODEL_PRICING_REASON
+    } else if is_generic_routing_label(&message.provider_id, &message.model_id) {
+        ROUTING_LABEL_UNPRICED_REASON
+    } else {
+        MISSING_MODEL_PRICING_REASON
+    }
+}
+
 fn prepare_submission_pricing(
     messages: Vec<UnifiedMessage>,
     pricing: Option<&pricing::PricingService>,
@@ -4195,8 +4266,6 @@ fn prepare_submission_pricing(
     Vec<UnpricedSubmissionUsage>,
     BTreeSet<String>,
 ) {
-    use pricing::lookup::SubmissionSafetyGap;
-
     let Some(pricing) = pricing else {
         return (messages, Vec::new(), Vec::new(), BTreeSet::new());
     };
@@ -4210,52 +4279,8 @@ fn prepare_submission_pricing(
     let mut incomplete_cost_dates = BTreeSet::new();
 
     for mut message in messages {
-        let is_unpriced = has_positive_token_usage(&message.tokens)
-            && !message.has_authoritative_cost()
-            && !pricing_covers_message(pricing, &message);
-
-        if is_unpriced {
-            // Resolution is consulted before the routing-label reason, not
-            // after. `custom-pricing.json` is read first by
-            // `lookup_with_source_and_provider`, and stating a rate for `auto`
-            // there is the user asserting the label does name something for
-            // them — the escape hatch `lookup::ROUTING_LABELS` documents.
-            // Checking the label first told that user their label "has no
-            // authoritative model-to-price mapping" while their own file held
-            // one, hiding the fixable gap (a bucket their entry omits).
-            // Nothing regresses for unpriced labels: the resolver refuses
-            // routing labels outright, so with no custom entry this returns
-            // None and the routing-label reason still applies.
-            let resolution = pricing.resolve_for_usage_with_provider(
-                &message.model_id,
-                Some(&message.provider_id),
-                &message.tokens,
-            );
-            // The gap is read from the resolution that made the row
-            // unpublishable rather than restated here: a lookup with a single
-            // candidate is unsafe for not naming the model, and reporting it
-            // as ambiguous across candidates would describe a disagreement
-            // that never happened.
-            let safety_gap = resolution
-                .as_ref()
-                .and_then(|result| result.evidence.submission_safety_gap());
-            let reason = if let Some(gap) = safety_gap {
-                match gap {
-                    SubmissionSafetyGap::PriceDisagreement => AMBIGUOUS_MODEL_PRICING_REASON,
-                    SubmissionSafetyGap::UnverifiedModelIdentity => {
-                        UNVERIFIED_MODEL_IDENTITY_REASON
-                    }
-                    SubmissionSafetyGap::UnverifiedProviderIdentity => {
-                        UNVERIFIED_PROVIDER_IDENTITY_REASON
-                    }
-                }
-            } else if resolution.is_some() {
-                INCOMPLETE_MODEL_PRICING_REASON
-            } else if is_generic_routing_label(&message.provider_id, &message.model_id) {
-                ROUTING_LABEL_UNPRICED_REASON
-            } else {
-                MISSING_MODEL_PRICING_REASON
-            };
+        if is_unpriced(pricing, &message) {
+            let reason = unpriced_reason(pricing, &message);
             let entry = unpriced_usage
                 .entry((message.provider_id.clone(), message.model_id.clone()))
                 .or_insert((0, 0, reason));
@@ -4360,10 +4385,7 @@ fn validate_priced_messages(
     let mut order: Vec<String> = Vec::new();
 
     for message in messages {
-        let unpriced = has_positive_token_usage(&message.tokens)
-            && !message.has_authoritative_cost()
-            && !pricing_covers_message(pricing, message);
-        if !unpriced {
+        if !is_unpriced(pricing, message) {
             continue;
         }
 
@@ -4762,6 +4784,71 @@ mod tests {
         assert_eq!(
             graph.unpriced_submission_usage[0].total_tokens,
             expected_tokens
+        );
+    }
+
+    /// Issue #206: a Magpie route label went out at $0 without a warning.
+    #[test]
+    fn report_graph_lists_zero_cost_usage_that_has_no_price() {
+        let usage = |provider: &str, model: &str, offset: i64, cost: f64| {
+            UnifiedMessage::new(
+                "alma",
+                model,
+                provider,
+                "session",
+                1_736_510_400_000 + offset,
+                TokenBreakdown {
+                    input: 100_000,
+                    output: 1_000,
+                    ..Default::default()
+                },
+                cost,
+            )
+        };
+        let mut free = usage("gateway", "declared-free", 1, 0.0);
+        free.mark_provider_reported_cost();
+        let mut messages = vec![
+            // Priced by an estimate: the cost stays, and it is not listed.
+            usage("gateway", "estimated-model", 2, 1.5),
+            free,
+        ];
+        // More than one batch, so the counts also have to add up across them.
+        messages.extend(
+            (0..=GRAPH_SINK_BATCH as i64)
+                .map(|offset| usage("magpie", "group/gemini-4-neon", 10 + offset, 0.0)),
+        );
+        let build = |pricing: &pricing::PricingService| {
+            build_graph_from_messages(
+                messages.clone(),
+                Some(pricing),
+                GraphPricingRequirement::Lenient,
+                std::time::Instant::now(),
+                &crate::bucket_tz::BucketTimezone::Local,
+            )
+            .expect("a report never fails for lack of a price")
+        };
+
+        let pricing = pricing::PricingService::new(unrelated_litellm_dataset(), HashMap::new());
+        let graph = build(&pricing);
+        assert_eq!(graph.summary.total_cost, 1.5);
+        assert!(graph.incomplete_cost_dates.is_empty());
+        let count = GRAPH_SINK_BATCH + 1;
+        assert_eq!(
+            graph.unpriced_submission_usage,
+            vec![UnpricedSubmissionUsage {
+                provider_id: "magpie".to_string(),
+                model_id: "group/gemini-4-neon".to_string(),
+                message_count: count,
+                total_tokens: count as i64 * 101_000,
+                reason: ROUTING_LABEL_UNPRICED_REASON,
+            }]
+        );
+
+        // Without any pricing data, `tokens submit` still works as before.
+        let no_data = pricing::PricingService::new(HashMap::new(), HashMap::new());
+        assert_eq!(
+            build(&no_data).summary.total_tokens,
+            graph.summary.total_tokens
         );
     }
 
