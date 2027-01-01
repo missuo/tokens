@@ -124,7 +124,7 @@ describe("per-client parser revision caps", () => {
     // missuo/tokens#64: Amp usage moves off the thread creation day.
     expect(maxSupportedParserRevision("amp")).toBe(2);
     expect(maxSupportedParserRevision("antigravity")).toBe(2);
-    expect(maxSupportedParserRevision("antigravity-cli")).toBe(2);
+    expect(maxSupportedParserRevision("antigravity-cli")).toBe(3);
     // missuo/tokens#152: OpenCode claude-agent rows yield to Claude transcripts.
     expect(maxSupportedParserRevision("opencode")).toBe(2);
     expect(maxSupportedParserRevision("devin-desktop")).toBe(1);
@@ -140,7 +140,7 @@ describe("per-client parser revision caps", () => {
     ["hermes", 2],
     ["amp", 2],
     ["antigravity", 2],
-    ["antigravity-cli", 2],
+    ["antigravity-cli", 3],
     ["opencode", 2],
     ["claude", 1],
   ] as const) {
@@ -151,6 +151,16 @@ describe("per-client parser revision caps", () => {
       expect(rejected).toContain(`${client} parserRevision must be at most ${cap}`);
     });
   }
+
+  test("deduplicated Antigravity CLI usage replaces inflated revision-2 totals", () => {
+    const client = "antigravity-cli";
+    const { merged } = mergeClientBreakdownsWithRegressionGuard(
+      { [client]: breakdownAt(2, 220) },
+      { [client]: breakdownAt(maxSupportedParserRevision(client), 150) },
+      new Set([client])
+    );
+    expect(merged[client].tokens).toBe(150);
+  });
 
   test("devin-cli revision 2 replaces a higher revision-1 total; revision 1 cannot", () => {
     const existing = { "devin-cli": breakdownAt(1, 960_000_000) };

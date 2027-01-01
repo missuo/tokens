@@ -659,7 +659,8 @@ fn parse_all_messages_streaming<S: MessageSink>(
     /// outcome rather than on its messages because it is a property of the
     /// file: the openclaw lane matches OpenClaw's per-turn mirror rows against
     /// it whether the messages were parsed just now or served from the cache.
-    type CodexSourceOutcome = (CachedParseOutcome, sessions::codex::CodexTurnCoverage);
+    /// Reconcile inherited usage across this scan, never in the cached rows.
+    type CodexSourceOutcome = (CachedParseOutcome, sessions::codex::CodexParseState);
 
     fn parse_full_log_source(
         path: &Path,
@@ -672,7 +673,6 @@ fn parse_all_messages_streaming<S: MessageSink>(
             0,
             sessions::codex::CodexParseState::default(),
         );
-        let turn_coverage = parsed.state.turn_coverage.clone();
         let messages = finalize_codex_messages(
             parsed.messages.clone(),
             pricing,
@@ -688,7 +688,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                     cache_entry: None,
                     invalidate_cache: false,
                 },
-                turn_coverage,
+                parsed.state,
             );
         }
 
@@ -696,7 +696,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
             path,
             parsed.messages,
             parsed.consumed_offset,
-            parsed.state,
+            parsed.state.clone(),
             parsed.fallback_timestamp_indices,
         );
 
@@ -707,7 +707,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 cache_entry,
                 invalidate_cache: false,
             },
-            turn_coverage,
+            parsed.state,
         )
     }
 
@@ -1523,18 +1523,16 @@ fn parse_all_messages_streaming<S: MessageSink>(
 
         if let Some(cached) = cached {
             let reparse_from_start = |invalidate_cache: bool| {
-                let (mut outcome, turn_coverage) =
-                    parse_full_log_source(path, pricing, is_headless);
+                let (mut outcome, state) = parse_full_log_source(path, pricing, is_headless);
                 outcome.invalidate_cache = invalidate_cache && outcome.cache_entry.is_none();
-                (outcome, turn_coverage)
+                (outcome, state)
             };
 
             if cached.fingerprint == fingerprint {
                 if message_cache::codex_cache_entry_matches_fingerprint(&cached, &fingerprint) {
-                    let turn_coverage = cached
+                    let state = cached
                         .codex_incremental
-                        .as_ref()
-                        .map(|incremental| incremental.state.turn_coverage.clone())
+                        .map(|incremental| incremental.state)
                         .unwrap_or_default();
                     return (
                         CachedParseOutcome {
@@ -1549,7 +1547,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                             cache_entry: None,
                             invalidate_cache: false,
                         },
-                        turn_coverage,
+                        state,
                     );
                 }
 
@@ -1583,12 +1581,11 @@ fn parse_all_messages_streaming<S: MessageSink>(
                                 .map(|index| existing_len + index),
                         );
                         raw_messages.extend(parsed.messages);
-                        let turn_coverage = parsed.state.turn_coverage.clone();
                         let cache_entry = build_codex_cache_entry(
                             path,
                             raw_messages.clone(),
                             parsed.consumed_offset,
-                            parsed.state,
+                            parsed.state.clone(),
                             fallback_timestamp_indices.clone(),
                         );
                         if let Some(cache_entry) = cache_entry {
@@ -1607,7 +1604,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                                     cache_entry: Some(cache_entry),
                                     invalidate_cache: false,
                                 },
-                                turn_coverage,
+                                parsed.state,
                             );
                         }
                     }
@@ -2060,7 +2057,14 @@ fn parse_all_messages_streaming<S: MessageSink>(
     let mut routes = sessions::magpie::Responses::default();
     let codex_start = all_messages.len();
     let rollout_threads = codex_rollout_threads(codex_outcomes.iter().map(|(path, _)| path));
-    for (path, (outcome, mut turn_coverage)) in codex_outcomes {
+    let mut recovered = sessions::codex::recover_orphan_usage(
+        codex_outcomes
+            .iter()
+            .map(|(path, (_, state))| (path.as_path(), state)),
+    );
+    apply_pricing_to_messages(&mut recovered, pricing);
+    for (path, (outcome, state)) in codex_outcomes {
+        let mut turn_coverage = state.turn_coverage;
         routes.merge(std::mem::take(&mut turn_coverage.responses));
         let mut owned_thread: Option<String> = None;
         let mut counted_under_codex = false;
@@ -2101,6 +2105,11 @@ fn parse_all_messages_streaming<S: MessageSink>(
         }
     }
 
+    all_messages.extend(
+        recovered
+            .into_iter()
+            .filter(|message| should_keep_deduped_message(&mut codex_seen, message)),
+    );
     routes.resolve(
         &mut all_messages[codex_start..],
         home_dir,
@@ -2545,7 +2554,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
             })
             .collect();
         let mut rollout_messages = std::mem::take(&mut openclaw_owned_rollouts);
-        for (path, (outcome, turn_coverage)) in rollout_outcomes {
+        for (path, (outcome, state)) in rollout_outcomes {
             let thread_from_name = sessions::codex::thread_id_from_rollout_path(&path);
             let mut recorded_thread: Option<String> = None;
             for mut message in outcome.messages {
@@ -2563,7 +2572,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 rollout_messages.push(message);
             }
             if let Some(thread) = recorded_thread {
-                recorded_codex_turns.record(&thread, &turn_coverage);
+                recorded_codex_turns.record(&thread, &state.turn_coverage);
             }
             if let Some(entry) = outcome.cache_entry {
                 source_cache.insert(entry);
@@ -10551,19 +10560,94 @@ mod tests {
                 None,
             );
 
-            // Parent contributes its two turns. The two forks each replay the
-            // parent history (skipped) and then emit one own turn that lands on
-            // the identical cumulative total (140/14). Sibling forks sharing a
-            // cumulative total is the signature of a replayed row, so the
-            // fork-parent-scoped dedup key collapses them into one. Real fork
-            // fan-out replays the same upstream totals into 10-100+ siblings;
-            // two distinct turns reaching a byte-identical cumulative vector by
-            // chance does not happen in practice because the cumulative encodes
-            // each fork's divergent context size.
-            assert_eq!(messages.len(), 3);
-            assert_eq!(messages.iter().map(|m| m.tokens.input).sum::<i64>(), 140);
-            assert_eq!(messages.iter().map(|m| m.tokens.output).sum::<i64>(), 14);
+            // Both children announce distinct live turns after replay. Their
+            // identical counters do not make those turns the same event.
+            assert_eq!(messages.len(), 4);
+            assert_eq!(messages.iter().map(|m| m.tokens.input).sum::<i64>(), 150);
+            assert_eq!(messages.iter().map(|m| m.tokens.output).sum::<i64>(), 15);
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn codex_orphan_forks_reconcile_siblings_nested_archives_and_restored_parent() {
+        let cache_home = tempfile::tempdir().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let home = tempfile::tempdir().unwrap();
+        write_codex_parent_replay_fixture(home.path());
+        let dir = home.path().join(".codex/sessions");
+        let parent = dir.join("parent.jsonl");
+        let original = std::fs::read(&parent).unwrap();
+        std::fs::remove_file(&parent).unwrap();
+
+        // A grandchild carries the complete replay plus its parent's live turn.
+        let replay = std::fs::read_to_string(dir.join("child-a.jsonl"))
+            .unwrap()
+            .replace("21:00:00Z", "23:00:00Z");
+        let nested = format!(
+            r#"{{"type":"session_meta","payload":{{"id":"019e5c05-0000-7000-8000-000000000001","forked_from_id":"019e5c03-1e99-7000-8000-000000000001"}}}}
+{replay}{{"type":"turn_context","payload":{{"turn_id":"019e5c06-0000-7000-8000-000000000001","model":"gpt-5.5"}}}}
+{{"timestamp":"2026-05-24T23:01:00Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":160,"output_tokens":16}},"last_token_usage":{{"input_tokens":20,"output_tokens":2}}}}}}}}
+"#
+        );
+        std::fs::write(
+            dir.join("nested.jsonl.zst"),
+            zstd::stream::encode_all(nested.as_bytes(), 1).unwrap(),
+        )
+        .unwrap();
+        let check = |expected_time: &str| {
+            let messages = parse_all_messages_with_pricing(
+                home.path().to_str().unwrap(),
+                &["codex".into()],
+                None,
+            );
+            assert_eq!(messages.len(), 5);
+            assert_eq!(messages.iter().map(|m| m.tokens.input).sum::<i64>(), 170);
+            assert_eq!(messages.iter().map(|m| m.tokens.output).sum::<i64>(), 17);
+            let first = messages.iter().find(|m| m.tokens.input == 100).unwrap();
+            assert_eq!(
+                first.timestamp,
+                chrono::DateTime::parse_from_rfc3339(expected_time)
+                    .unwrap()
+                    .timestamp_millis()
+            );
+            assert_eq!(first.model_id, "gpt-5.5");
+        };
+        check("2026-05-24T21:00:00Z");
+        check("2026-05-24T21:00:00Z");
+        std::fs::write(&parent, original).unwrap();
+        check("2026-05-24T20:00:01Z");
+        // Embedded thread metadata and turn ids distinguish the grandparent's
+        // prefix even if the middle generation is also gone.
+        std::fs::remove_file(dir.join("child-a.jsonl")).unwrap();
+        check("2026-05-24T20:00:01Z");
+        std::fs::remove_file(parent).unwrap();
+        check("2026-05-24T22:00:00Z");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn codex_orphan_prefers_replayed_increments_over_summary_and_skips_undated_rows() {
+        let cache_home = tempfile::tempdir().unwrap();
+        let _cache_env = redirect_cache_home(cache_home.path());
+        let home = tempfile::tempdir().unwrap();
+        write_codex_forked_history_fixture(home.path());
+        let dir = home.path().join(".codex/sessions");
+        std::fs::remove_file(dir.join("parent.jsonl")).unwrap();
+        std::fs::write(dir.join("undated.jsonl"), concat!(
+            r#"{"type":"session_meta","payload":{"id":"child","forked_from_id":"absent"}}"#, "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":20},"last_token_usage":{"input_tokens":20}}}}"#, "\n",
+            r#"{"timestamp":"2026-05-24T23:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":30}}}}"#, "\n",
+        )).unwrap();
+        let messages =
+            parse_all_messages_with_pricing(home.path().to_str().unwrap(), &["codex".into()], None);
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages.iter().map(|m| m.tokens.input).sum::<i64>(), 88);
+        assert_eq!(
+            messages.iter().map(|m| m.tokens.cache_read).sum::<i64>(),
+            22
+        );
+        assert_eq!(messages.iter().map(|m| m.tokens.output).sum::<i64>(), 33);
     }
 
     fn write_codex_twin_token_count_fixture(source_home: &std::path::Path) {
