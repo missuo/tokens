@@ -5,6 +5,7 @@
   "top.amp.cliNotFound": "Amp CLI not found. Install Amp and sign in with `amp login`.",
   "top.amp.commandFailed": "`{command}` failed: {error}",
   "top.amp.commandTimedOut": "`{command}` did not finish within {seconds}s",
+  "top.amp.dailyFailed": "  Amp: daily sync stopped; keeping cached usage: {error}",
   "top.amp.exportOfOtherThread": "the export is of another thread ({id})",
   "top.amp.exportsFailed": "  Amp: {failed} thread exports failed and will be retried on the next sync: {error}",
   "top.amp.lastSyncLabel": "Last sync:",

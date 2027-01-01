@@ -5,6 +5,7 @@
   "top.amp.cliNotFound": "Amp CLI が見つかりません。Amp をインストールし、`amp login` でサインインしてください。",
   "top.amp.commandFailed": "`{command}` に失敗しました：{error}",
   "top.amp.commandTimedOut": "`{command}` が {seconds} 秒以内に終わりませんでした",
+  "top.amp.dailyFailed": "  Amp：日別の同期を中断し、キャッシュ済みの使用量を維持します：{error}",
   "top.amp.exportOfOtherThread": "別のスレッド（{id}）がエクスポートされました",
   "top.amp.exportsFailed": "  Amp：スレッド {failed} 件のエクスポートに失敗しました。次回の同期で再試行します：{error}",
   "top.amp.lastSyncLabel": "最終同期：",

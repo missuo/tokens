@@ -18,7 +18,9 @@ const messages = {
     "yesterday": "昨日",
     "week": "今週",
     "month": "今月",
-    "lastMonth": "先月"
+    "lastMonth": "先月",
+    "year": "今年",
+    "lastYear": "昨年"
   },
   "sortBy": "並び替え",
   "sort": {

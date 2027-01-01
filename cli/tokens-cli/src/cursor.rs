@@ -11,7 +11,12 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
 use std::time::{Duration, Instant};
+use tokio::task::JoinSet;
 
 /// Timeout for every Cursor HTTP request. Picked to bound the worst case for
 /// auto-sync (which runs synchronously before local reports and the TUI) while
@@ -86,11 +91,12 @@ const USAGE_SUMMARY_ENDPOINT: &str = "https://cursor.com/api/usage-summary";
 /// Number of usage events requested per page from the JSON endpoint. The
 /// endpoint paginates, so the fetcher walks pages until it has collected
 /// `totalUsageEventsCount` events (or a page comes back short/empty).
-const CURSOR_JSON_PAGE_SIZE: usize = 500;
+const CURSOR_JSON_PAGE_SIZE: usize = 1000;
+const CURSOR_JSON_CONCURRENCY: usize = 4;
 
 /// Hard ceiling on pages walked in one fetch, so a server that keeps returning
 /// full pages (or a mis-reported total) can't spin forever. At the page size
-/// above this admits up to a quarter-million events.
+/// above this admits up to half a million events.
 const CURSOR_MAX_JSON_PAGES: usize = 500;
 
 /// How far back of already-cached history an incremental sync re-fetches.
@@ -1362,107 +1368,120 @@ async fn fetch_cursor_usage_events_json_from(
     sync_start: Option<i64>,
 ) -> Result<String> {
     let client = build_cursor_http_client()?;
+    let headers = build_cursor_json_headers(session_token);
     let mut all_events: Vec<serde_json::Value> = Vec::new();
     let mut total_count: Option<u64> = None;
-    let mut bytes_read: usize = 0;
+    let remaining_bytes = Arc::new(AtomicUsize::new(max_body_bytes));
 
-    // Overall wall-clock budget for the entire paginated walk. Without it the
-    // per-page timeout would multiply across every page, so a slow server could
-    // stall report startup (auto-sync runs first) for that timeout times the page
-    // count. Each page's timeout is clamped to what remains of this budget below,
-    // and the walk aborts once it is spent.
-    let per_page_timeout = timeout_override.unwrap_or(CURSOR_HTTP_TIMEOUT);
-    let fetch_deadline = Instant::now() + per_page_timeout;
+    // Send and read every page within the same wall-clock budget.
+    let fetch_deadline = Instant::now() + timeout_override.unwrap_or(CURSOR_HTTP_TIMEOUT);
+    let fetch_page = |page| {
+        let remaining_bytes = Arc::clone(&remaining_bytes);
+        let request = client
+            .post(url)
+            .headers(headers.clone())
+            .json(&usage_events_request_body(page, page_size, sync_start));
+        async move {
+            let remaining_time = fetch_deadline.saturating_duration_since(Instant::now());
+            if remaining_time.is_zero() {
+                anyhow::bail!(t!("top.cursor.fetchBudgetExceeded"));
+            }
+            let response = request.timeout(remaining_time).send().await?;
+            let status = response.status();
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
+                anyhow::bail!(t!("top.cursor.sessionExpired"));
+            }
+            if !status.is_success() {
+                anyhow::bail!(tr!("top.cursor.apiStatus", status = status));
+            }
+            if remaining_bytes.load(Ordering::Relaxed) == 0 {
+                anyhow::bail!(tr!(
+                    "top.cursor.jsonExceedsLimitAcrossPages",
+                    max = max_body_bytes
+                ));
+            }
+            let text = read_cursor_body_with_cap(
+                response,
+                &remaining_bytes,
+                t!("top.cursor.labelUsageEventsJson"),
+            )
+            .await?;
+            let mut page_value: serde_json::Value =
+                serde_json::from_str(&text).context(t!("top.cursor.invalidUsageEventsJson"))?;
+            let total = page_value
+                .get("totalUsageEventsCount")
+                .and_then(serde_json::Value::as_u64);
+            // A malformed 200 must never masquerade as an empty page.
+            let events = page_value
+                .get_mut("usageEventsDisplay")
+                .and_then(serde_json::Value::as_array_mut)
+                .context(t!("top.cursor.missingUsageEventsArray"))?;
+            Ok((total, std::mem::take(events)))
+        }
+    };
 
     let mut completed = false;
-    for page in 1..=CURSOR_MAX_JSON_PAGES {
-        let remaining_budget = fetch_deadline.saturating_duration_since(Instant::now());
-        if remaining_budget.is_zero() {
-            anyhow::bail!(t!("top.cursor.fetchBudgetExceeded"));
-        }
+    let mut page = 1;
+    while page <= CURSOR_MAX_JSON_PAGES {
+        let (reported_total, events) = fetch_page(page).await?;
+        total_count = total_count.or(reported_total);
+        let received = events.len();
+        all_events.extend(events);
 
-        let body = usage_events_request_body(page, page_size, sync_start);
-
-        let req = client
-            .post(url)
-            .headers(build_cursor_json_headers(session_token))
-            .json(&body)
-            .timeout(per_page_timeout.min(remaining_budget));
-
-        let response = req.send().await?;
-
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED
-            || response.status() == reqwest::StatusCode::FORBIDDEN
-        {
-            anyhow::bail!(t!("top.cursor.sessionExpired"));
-        }
-
-        if !response.status().is_success() {
-            anyhow::bail!(tr!("top.cursor.apiStatus", status = response.status()));
-        }
-
-        // The byte ceiling is cumulative across pages: each page may read only
-        // what earlier pages left of the budget, so a paginated response can't
-        // sidestep the cap by spreading a huge payload over many pages.
-        let remaining = match max_body_bytes.checked_sub(bytes_read).filter(|r| *r > 0) {
-            Some(remaining) => remaining,
-            None => anyhow::bail!(tr!(
-                "top.cursor.jsonExceedsLimitAcrossPages",
-                max = max_body_bytes
-            )),
-        };
-        let text =
-            read_cursor_body_with_cap(response, remaining, t!("top.cursor.labelUsageEventsJson"))
-                .await?;
-        bytes_read += text.len();
-
-        let page_value: serde_json::Value =
-            serde_json::from_str(&text).context(t!("top.cursor.invalidUsageEventsJson"))?;
-
-        if total_count.is_none() {
-            total_count = page_value
-                .get("totalUsageEventsCount")
-                .and_then(|value| value.as_u64());
-        }
-
-        // A well-formed page always carries a `usageEventsDisplay` array. A 200
-        // that omits it (a WAF challenge, an API change) is a failure, not a
-        // silent zero-event result, so the caller never overwrites a good cache
-        // with nothing.
-        let page_events = match page_value
-            .get("usageEventsDisplay")
-            .map(|events| events.as_array())
-        {
-            Some(Some(events)) => events.clone(),
-            _ => {
-                anyhow::bail!(t!("top.cursor.missingUsageEventsArray"))
-            }
-        };
-        let received = page_events.len();
-        all_events.extend(page_events);
-
-        // Once the advertised total is known, keep paging until it is reached so
-        // a server that clamps `pageSize` (a short page while more events remain)
-        // doesn't stop the walk early. An empty page before the total is reached
-        // means the server truncated the history mid-walk, so it is an error
-        // rather than a silently partial cache. Fall back to the short/empty-page
-        // heuristic only when no total was reported.
+        // A short page with a known total can mean the server clamped the
+        // requested size. Keep that walk sequential so it never skips pages.
         let done = match total_count {
-            Some(total) => {
-                if all_events.len() as u64 >= total {
-                    true
-                } else if received == 0 {
-                    anyhow::bail!(tr!("top.cursor.emptyPageBeforeTotal", total = total));
-                } else {
-                    false
-                }
+            Some(total) if all_events.len() as u64 >= total => true,
+            Some(total) if received == 0 => {
+                anyhow::bail!(tr!("top.cursor.emptyPageBeforeTotal", total = total));
             }
+            Some(_) => false,
             None => received == 0 || received < page_size,
         };
         if done {
             completed = true;
             break;
         }
+
+        if let Some(total) = total_count.filter(|_| page == 1 && received == page_size) {
+            let total_pages = total.div_ceil(page_size as u64);
+            if total_pages > CURSOR_MAX_JSON_PAGES as u64 {
+                break;
+            }
+            let total_pages = total_pages as usize;
+            let mut pages = 2..=total_pages;
+            let mut ordered = vec![Vec::new(); total_pages - 1];
+            let mut in_flight = JoinSet::new();
+            loop {
+                while in_flight.len() < CURSOR_JSON_CONCURRENCY {
+                    let Some(number) = pages.next() else { break };
+                    let fetch = fetch_page(number);
+                    in_flight
+                        .spawn(async move { Ok::<_, anyhow::Error>((number, fetch.await?.1)) });
+                }
+                // Observe failures in completion order. Returning drops the
+                // JoinSet and aborts any outstanding requests.
+                let Some(result) = in_flight.join_next().await else {
+                    break;
+                };
+                let (number, events) = result??;
+                if events.is_empty() {
+                    anyhow::bail!(tr!("top.cursor.emptyPageBeforeTotal", total = total));
+                }
+                ordered[number - 2] = events;
+            }
+            all_events.extend(ordered.into_iter().flatten());
+            if all_events.len() as u64 >= total {
+                completed = true;
+                break;
+            }
+            // If a later page was short, continue the usual walk to the total
+            // (or the page cap) rather than publishing a partial history.
+            page = total_pages;
+        }
+        page += 1;
     }
 
     // Exhausting the page cap without a clean stop means only part of the history
@@ -1481,14 +1500,10 @@ async fn fetch_cursor_usage_events_json_from(
     serde_json::to_string(&aggregated).context(t!("top.cursor.serializeCacheFailed"))
 }
 
-/// Reads a Cursor response body (`label` names it for errors, e.g. "usage CSV"
-/// or "usage events JSON"), never holding more than `max_body_bytes` of it.
-///
-/// `Content-Length` is consulted first so an oversized body is refused before a
-/// single byte of it is read, but it is never the only check: the header is
-/// optional, and a server is free to understate it. The loop below therefore
-/// enforces the same ceiling on what actually arrives, aborting at the chunk
-/// that would cross it instead of reading to the end and measuring afterwards.
+/// Reads a Cursor response body, charging each chunk to a shared byte budget.
+/// `Content-Length` allows early refusal, but a missing or understated header
+/// cannot bypass the cap. Atomic subtraction keeps concurrent pages from
+/// spending the same bytes; the counter does not synchronize other state.
 ///
 /// `reqwest` is built here with `default-features = false`, so `bytes_stream()`
 /// (feature `stream`) does not exist. `Response::chunk` is ungated and is the
@@ -1499,9 +1514,10 @@ async fn fetch_cursor_usage_events_json_from(
 /// than turning into a new error.
 async fn read_cursor_body_with_cap(
     mut response: reqwest::Response,
-    max_body_bytes: usize,
+    remaining_bytes: &AtomicUsize,
     label: &str,
 ) -> Result<String> {
+    let max_body_bytes = remaining_bytes.load(Ordering::Relaxed);
     if let Some(advertised) = response.content_length() {
         if advertised > max_body_bytes as u64 {
             anyhow::bail!(tr!(
@@ -1519,13 +1535,16 @@ async fn read_cursor_body_with_cap(
         .await
         .with_context(|| tr!("top.cursor.readBodyFailed", label = label))?
     {
-        let read_so_far = body.len().saturating_add(chunk.len());
-        if read_so_far > max_body_bytes {
+        if let Err(remaining) =
+            remaining_bytes.try_update(Ordering::Relaxed, Ordering::Relaxed, |remaining| {
+                remaining.checked_sub(chunk.len())
+            })
+        {
             anyhow::bail!(tr!(
                 "top.cursor.bodyTooLarge",
                 label = label,
-                max = max_body_bytes,
-                read = read_so_far
+                max = body.len() + remaining,
+                read = body.len().saturating_add(chunk.len())
             ));
         }
         body.extend_from_slice(&chunk);
@@ -2369,6 +2388,239 @@ mod usage_source_tests {
 }
 
 #[cfg(test)]
+mod mock_http {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, TcpStream};
+
+    pub(super) async fn bind() -> (TcpListener, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/usage", listener.local_addr().unwrap());
+        (listener, url)
+    }
+
+    pub(super) async fn request(listener: &TcpListener) -> (TcpStream, String, Vec<u8>) {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut request_line = String::new();
+        assert!(stream.read_line(&mut request_line).await.unwrap() > 0);
+        let mut length = 0;
+        loop {
+            let mut header = String::new();
+            assert!(stream.read_line(&mut header).await.unwrap() > 0);
+            if header == "\r\n" {
+                break;
+            }
+            let (name, value) = header.split_once(':').unwrap();
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        stream.read_exact(&mut body).await.unwrap();
+        (stream.into_inner(), request_line, body)
+    }
+
+    pub(super) async fn respond(mut stream: TcpStream, status: &str, body: &str) {
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod usage_pagination_tests {
+    use super::{mock_http::*, *};
+    use serde_json::{json, Value};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    const TEST_BUDGET: Duration = Duration::from_secs(5);
+
+    async fn page_request(listener: &TcpListener, page_size: usize) -> (usize, TcpStream) {
+        let (socket, line, bytes) = request(listener).await;
+        assert_eq!(line, "POST /usage HTTP/1.1\r\n");
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let page = body["page"].as_u64().unwrap() as usize;
+        assert_eq!(
+            body,
+            json!({"teamId": 0, "page": page, "pageSize": page_size})
+        );
+        (page, socket)
+    }
+
+    fn page_body(events: &[usize], total: usize) -> String {
+        json!({"usageEventsDisplay": events, "totalUsageEventsCount": total}).to_string()
+    }
+
+    async fn fetch(url: &str, page_size: usize, cap: usize) -> Result<String> {
+        fetch_cursor_usage_events_json_from(url, "fixture", Some(TEST_BUDGET), cap, page_size, None)
+            .await
+    }
+
+    #[tokio::test]
+    async fn concurrent_pages_are_reassembled_in_request_order() {
+        let (listener, url) = bind().await;
+        let server = tokio::spawn(async move {
+            let (page, first) = page_request(&listener, 1).await;
+            assert_eq!(page, 1);
+            respond(first, "200 OK", &page_body(&[1], 6)).await;
+
+            // Withhold all responses until four requests overlap. Page 6 is
+            // only served after page 3, while page 2 is still outstanding.
+            let mut pending = std::collections::BTreeMap::new();
+            for _ in 0..4 {
+                let (page, socket) = page_request(&listener, 1).await;
+                assert!(pending.insert(page, socket).is_none());
+            }
+            assert_eq!(pending.keys().copied().collect::<Vec<_>>(), [2, 3, 4, 5]);
+            respond(pending.remove(&3).unwrap(), "200 OK", &page_body(&[3], 6)).await;
+            let (page, sixth) = page_request(&listener, 1).await;
+            assert_eq!(page, 6);
+            respond(sixth, "200 OK", &page_body(&[6], 6)).await;
+            for (page, socket) in pending.into_iter().rev() {
+                respond(socket, "200 OK", &page_body(&[page], 6)).await;
+            }
+        });
+        let text = fetch(&url, 1, 4096).await.unwrap();
+        assert_eq!(
+            cached_usage_events(Some(&text)),
+            (1..=6).map(|n| json!(n)).collect::<Vec<_>>()
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn concurrent_bodies_share_one_byte_cap_even_without_content_length() {
+        let (listener, url) = bind().await;
+        let body_bytes = page_body(&[1], 3).len();
+        let cap = 3 * body_bytes - 1;
+        let server = tokio::spawn(async move {
+            let (_, first) = page_request(&listener, 1).await;
+            respond(first, "200 OK", &page_body(&[1], 3)).await;
+            let first_pending = page_request(&listener, 1).await;
+            let second_pending = page_request(&listener, 1).await;
+            for (page, mut socket) in [first_pending, second_pending] {
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",
+                    page_body(&[page], 3)
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let error = fetch(&url, 1, cap).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            tr!(
+                "top.cursor.bodyTooLarge",
+                label = t!("top.cursor.labelUsageEventsJson"),
+                max = body_bytes - 1,
+                read = body_bytes
+            )
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn later_page_error_cancels_an_earlier_inflight_page() {
+        for (status, expected) in [
+            (
+                "500 Internal Server Error",
+                tr!(
+                    "top.cursor.apiStatus",
+                    status = reqwest::StatusCode::INTERNAL_SERVER_ERROR
+                ),
+            ),
+            ("200 OK", tr!("top.cursor.emptyPageBeforeTotal", total = 3)),
+        ] {
+            let (listener, url) = bind().await;
+            let server = tokio::spawn(async move {
+                let (_, first) = page_request(&listener, 1).await;
+                respond(first, "200 OK", &page_body(&[1], 3)).await;
+                let a = page_request(&listener, 1).await;
+                let b = page_request(&listener, 1).await;
+                let ((2, held), (3, failing)) = (if a.0 == 2 { (a, b) } else { (b, a) }) else {
+                    panic!("expected pages 2 and 3");
+                };
+                respond(failing, status, &page_body(&[], 3)).await;
+                held
+            });
+            let error = fetch(&url, 1, 4096).await.unwrap_err();
+            assert_eq!(error.to_string(), expected);
+            let mut held = server.await.unwrap();
+            let read = tokio::time::timeout(TEST_BUDGET, held.read(&mut [0])).await;
+            assert_eq!(read.unwrap().unwrap(), 0, "page 2 was not cancelled");
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn rejects_a_total_beyond_the_page_limit_without_requesting_page_two() {
+        let (listener, url) = bind().await;
+        let serve = async {
+            let (page, socket) = page_request(&listener, 1).await;
+            assert_eq!(page, 1);
+            respond(
+                socket,
+                "200 OK",
+                &page_body(&[1], CURSOR_MAX_JSON_PAGES + 1),
+            )
+            .await;
+            let (unexpected, _) = page_request(&listener, 1).await;
+            panic!("unexpected page {unexpected} after an over-limit total");
+        };
+        let error = tokio::select! {
+            result = fetch(&url, 1, 4096) => result.unwrap_err(),
+            () = serve => unreachable!(),
+        };
+        assert_eq!(
+            error.to_string(),
+            tr!("top.cursor.pageLimitExceeded", max = CURSOR_MAX_JSON_PAGES)
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn an_expired_budget_does_not_start_a_request() {
+        let (listener, url) = bind().await;
+        let error = tokio::select! {
+            result = fetch_cursor_usage_events_json_from(&url, "fixture", Some(Duration::ZERO), 4096, 1, None) => result.unwrap_err(),
+            _ = listener.accept() => panic!("request started after the fetch deadline"),
+        };
+        assert_eq!(error.to_string(), t!("top.cursor.fetchBudgetExceeded"));
+    }
+
+    #[tokio::test]
+    async fn clamped_pages_and_pages_without_a_total_keep_the_sequential_walk() {
+        for clamped in [true, false] {
+            let (listener, url) = bind().await;
+            let page_size = if clamped { 3 } else { 2 };
+            let server = tokio::spawn(async move {
+                for (page, events) in [(1, &[1, 2][..]), (2, &[3, 4][..]), (3, &[5][..])] {
+                    let (requested, socket) = page_request(&listener, page_size).await;
+                    assert_eq!(requested, page);
+                    let body = if clamped {
+                        page_body(events, 5)
+                    } else {
+                        json!({"usageEventsDisplay": events}).to_string()
+                    };
+                    respond(socket, "200 OK", &body).await;
+                }
+            });
+            let text = fetch(&url, page_size, 4096).await.unwrap();
+            assert_eq!(
+                cached_usage_events(Some(&text)),
+                (1..=5).map(|n| json!(n)).collect::<Vec<_>>()
+            );
+            server.await.unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
 mod incremental_sync_tests {
     use super::*;
 
@@ -2527,12 +2779,13 @@ mod incremental_sync_tests {
 
     #[test]
     fn request_body_sends_a_date_bound_only_when_syncing_incrementally() {
-        let full = usage_events_request_body(1, 500, None);
+        let full = usage_events_request_body(1, CURSOR_JSON_PAGE_SIZE, None);
         assert!(full.get("startDate").is_none());
-        assert_eq!(full["pageSize"], 500);
+        assert_eq!(full["pageSize"], 1000);
 
         let incremental = usage_events_request_body(2, 500, Some(1_700_000_000_000));
         assert_eq!(incremental["startDate"], 1_700_000_000_000_i64);
+        assert_eq!(incremental["pageSize"], 500);
         assert_eq!(incremental["page"], 2);
     }
 

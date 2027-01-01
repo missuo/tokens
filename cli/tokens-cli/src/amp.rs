@@ -26,9 +26,11 @@
 //! cap on search results only limits which old, unlisted threads a first sync
 //! finds.
 //!
-//! An export holds the requests of the thread's main agent only. Amp bills a
-//! thread's subagent (Task) and system-model requests (titles and the like) to
-//! the same thread, but they are not in the export, so they are not counted.
+//! Top-level message usage misses nested subagent runs and system requests.
+//! Cache the account's model totals separately so a later thread export can
+//! fill in missing detail without counting the same tokens twice.
+
+mod daily;
 
 use crate::{t, tr};
 use anyhow::{Context, Result};
@@ -130,6 +132,7 @@ pub struct SyncAmpResult {
     pub exported: usize,
     /// Exports that failed; they are retried by the next sync.
     pub failed: usize,
+    pub daily_error: Option<String>,
     pub error: Option<String>,
 }
 
@@ -143,13 +146,16 @@ struct AmpStatus {
     last_synced_at: Option<String>,
 }
 
-pub fn run_amp_sync(force: bool, json: bool) -> Result<()> {
-    let result = sync_amp_cache(force);
+pub fn run_amp_sync(force: bool, days: Option<u16>, json: bool) -> Result<()> {
+    let result = sync_amp_cache(force, days);
     if json {
         println!("{}", serde_json::to_string_pretty(&result)?);
         return Ok(());
     }
 
+    if let Some(error) = &result.daily_error {
+        eprintln!("{}", tr!("top.amp.dailyFailed", error = error).yellow());
+    }
     if result.synced {
         println!(
             "{}",
@@ -229,14 +235,14 @@ pub fn run_amp_status(json: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn sync_amp_cache(force: bool) -> SyncAmpResult {
-    sync_amp_cache_with(force).unwrap_or_else(|error| SyncAmpResult {
+pub fn sync_amp_cache(force: bool, days: Option<u16>) -> SyncAmpResult {
+    sync_amp_cache_with(force, days).unwrap_or_else(|error| SyncAmpResult {
         error: Some(format!("{error:#}")),
         ..SyncAmpResult::default()
     })
 }
 
-fn sync_amp_cache_with(force: bool) -> Result<SyncAmpResult> {
+fn sync_amp_cache_with(force: bool, days: Option<u16>) -> Result<SyncAmpResult> {
     let amp = find_amp_binary().ok_or_else(|| anyhow::anyhow!(t!("top.amp.cliNotFound")))?;
     let threads = find_threads(&amp)?;
 
@@ -287,6 +293,9 @@ fn sync_amp_cache_with(force: bool) -> Result<SyncAmpResult> {
         threads: threads.len(),
         exported: exported_count,
         failed: errors.len(),
+        daily_error: daily::sync(&amp, days.unwrap_or(2), force)
+            .err()
+            .map(|e| format!("{e:#}")),
         error: errors.into_iter().next(),
     })
 }

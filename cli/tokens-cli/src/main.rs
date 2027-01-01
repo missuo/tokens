@@ -490,8 +490,17 @@ enum DevinCloudSubcommand {
 enum AmpSubcommand {
     #[command(about = "Sync Amp threads from ampcode.com into local cache")]
     Sync {
-        #[arg(long, help = "Re-export every thread, not only new or changed ones")]
+        #[arg(
+            long,
+            help = "Re-export all threads and refresh cached days in the requested range"
+        )]
         force: bool,
+        #[arg(
+            long,
+            value_parser = clap::value_parser!(u16).range(1..=365),
+            help = "Reconcile the last N days of account usage, including today (default: 2)"
+        )]
+        days: Option<u16>,
         #[arg(long, help = "Output as JSON")]
         json: bool,
     },
@@ -3235,7 +3244,10 @@ fn run_submit_command(
     // the account's threads on ampcode.com on its own.
     if include_amp && amp::has_amp_cache() {
         say!("{}", t!("cli.submit.syncingAmp").bright_black());
-        let sync_result = amp::sync_amp_cache(false);
+        let sync_result = amp::sync_amp_cache(false, None);
+        if let Some(error) = &sync_result.daily_error {
+            say!("{}", tr!("top.amp.dailyFailed", error = error).yellow());
+        }
         if sync_result.synced {
             say!(
                 "{}",
@@ -3844,7 +3856,7 @@ fn run_factory_cloud_command(subcommand: FactoryCloudSubcommand) -> Result<()> {
 
 fn run_amp_command(subcommand: AmpSubcommand) -> Result<()> {
     match subcommand {
-        AmpSubcommand::Sync { force, json } => amp::run_amp_sync(force, json),
+        AmpSubcommand::Sync { force, days, json } => amp::run_amp_sync(force, days, json),
         AmpSubcommand::Status { json } => amp::run_amp_status(json),
     }
 }
