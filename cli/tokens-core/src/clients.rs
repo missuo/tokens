@@ -1306,6 +1306,17 @@ define_clients!(
         headless: false,
         parse_local: true,
         submit_default: true
+    },
+    Ada = 68 => {
+        id: "ada",
+        display: "Ada",
+        logo: Some("https://raw.githubusercontent.com/missuo/tokens/main/.github/assets/client-ada.svg"),
+        root: PathRoot::XdgData,
+        relative: "ada/ada.db",
+        pattern: "ada.db",
+        headless: false,
+        parse_local: true,
+        submit_default: true
     }
 );
 
@@ -1479,8 +1490,8 @@ mod tests {
     fn test_client_id_count() {
         // 53 upstream clients plus this fork's Craft Agent, Qoder, kwwk,
         // TRAE CLI, ARTEX, Factory Cloud, Devin Cloud, Mizar, Freehand, Vibe,
-        // Raven, Raycast Agents, Alma, New API and Zhanlu.
-        assert_eq!(ClientId::COUNT, 68);
+        // Raven, Raycast Agents, Alma, New API, Zhanlu and Ada.
+        assert_eq!(ClientId::COUNT, 69);
     }
 
     #[test]

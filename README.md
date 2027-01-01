@@ -139,7 +139,7 @@ Tokens automatically detects these clients once they have written sessions.
 | <img src=".github/assets/client-warp.png" width="16" height="16" alt="" /> Warp | <img src=".github/assets/client-workbuddy.png" width="16" height="16" alt="" /> WorkBuddy | <img src=".github/assets/client-zcode.png" width="16" height="16" alt="" /> ZCode | <img src=".github/assets/client-zed.webp" width="16" height="16" alt="" /> Zed Agent |
 | <img src=".github/assets/client-trae.png" width="16" height="16" alt="" /> TRAE CLI | <img src=".github/assets/client-cindy.png" width="16" height="16" alt="" /> Cindy | <img src=".github/assets/client-generic.svg" width="16" height="16" alt="" /> Gajae Code | <img src=".github/assets/client-mizar.svg" width="16" height="16" alt="" /> Mizar |
 | <img src=".github/assets/client-freehand.svg" width="16" height="16" alt="" /> Freehand | <img src=".github/assets/client-generic.svg" width="16" height="16" alt="" /> Mistral Vibe | <img src=".github/assets/client-raven.png" width="16" height="16" alt="" /> Raven | <img src=".github/assets/client-raycast-agents.png" width="16" height="16" alt="" /> Raycast Agents |
-| <img src=".github/assets/client-generic.svg" width="16" height="16" alt="" /> Alma | <img src=".github/assets/client-zhanlu.svg" width="16" height="16" alt="" /> Zhanlu (湛卢) | | |
+| <img src=".github/assets/client-generic.svg" width="16" height="16" alt="" /> Alma | <img src=".github/assets/client-zhanlu.svg" width="16" height="16" alt="" /> Zhanlu (湛卢) | <img src=".github/assets/client-ada.svg" width="16" height="16" alt="" /> Ada | |
 
 <details>
 <summary>Where each one stores its data</summary>
@@ -186,6 +186,7 @@ Tokens automatically detects these clients once they have written sessions.
 | Grok Build | `~/.grok/sessions/*/*/updates.jsonl`, `~/.grok/agent-host/sessions/*/usage.json`, and `~/.grok/logs/unified.jsonl` (override with `GROK_HOME`) |
 | [Mistral Vibe](https://github.com/mistralai/mistral-vibe) (`--client vibe`) | `~/.vibe/logs/session/unified/<sessionId>/` (override with `VIBE_HOME`). Both `vibe` and `vibe-acp` write usage to `journal/*.jsonl`. Dates come from the matching generation manifest or, if unavailable, session metadata. |
 | [Raven](https://github.com/EverMind-AI/Raven) | `$RAVEN_HOME/telemetry/usage-*.jsonl` (defaults to `~/.raven/telemetry/usage-*.jsonl`) |
+| [Ada](https://github.com/miantiao-me/ada) | `$ADA_DB`, or `$XDG_DATA_HOME/ada/ada.db` (default `~/.local/share/ada/ada.db`). Counts saved replies, titles, context compactions, reviews and session-bound plugin calls, including sub-agents. Calls with the same message ID count once across forks and clones. |
 | [Alma](https://alma.now/) | `~/Library/Application Support/alma/chat_threads.db` (macOS), `%APPDATA%\alma\chat_threads.db` (Windows), `$XDG_CONFIG_HOME/alma/chat_threads.db` (Linux desktop), or `$ALMA_DATA_DIR/chat_threads.db` / `$XDG_DATA_HOME/alma/chat_threads.db` (`alma-server`). Reads both `usage_records` and `aux_usage_records`. |
 | Zhanlu (湛卢) | `$XDG_DATA_HOME/zhanlu/zhanlu.db` (or `zhanlu-<channel>.db` for non-release channels; defaults to `~/.local/share/zhanlu/`). Zhanlu is an OpenCode fork and uses OpenCode's SQLite schema (v1 `message` + v2 `session_message`). Extra databases outside the data dir can be pinned with `scanner.zhanluDbPaths`. |
 
@@ -195,6 +196,18 @@ Tokens automatically detects these clients once they have written sessions.
 apps, Projects included, are not counted: the apps keep no local per-message
 token counts, and tokens does not read your claude.ai account. Claude Code on
 the web is covered separately, see [Cloud agent sessions](#cloud-agent-sessions).
+
+### Ada session cleanup
+
+Local reports count only calls with a message ID in the selected Ada database.
+After `ada clean --days 30 --delete`, a call still counts if a fork or clone retains it.
+Normal submissions preserve previously uploaded totals when local usage drops.
+
+To update a profile after cleanup, preview a replacement on the original device.
+Choose a date range that includes the removed days and at least one remaining
+Ada call. For example, to reconcile November 2026, run
+`tokens submit --client ada --replace --since 2026-11-01 --until 2026-11-30 --dry-run`.
+Remove `--dry-run` to replace Ada totals and clear missing Ada days in that range.
 
 ### Codex through Magpie
 
@@ -339,12 +352,22 @@ again before every scan. A thread that is also in
 `~/.local/share/amp/threads/` is read from the sync cache only, so it is not
 counted twice. `tokens amp status` shows the CLI found and the cache.
 
-An export holds only the requests of the thread's main agent. Subagent (Task)
-and system-model requests (thread titles and the like), which Amp bills to the
-same thread, are not in it and are not counted; in one account measured, they
-were about 15% of the tokens `amp usage` reports. A first sync also misses old
-threads that ran on Amp's servers, which `amp threads list` leaves out and
-`amp threads search` finds only among the 100 most recently active.
+To include subagents, thread titles and compaction, sync also checks today and
+yesterday against `amp usage --details` in the scanner's timezone. Run
+`tokens amp sync --days 30` to backfill the last 30 days (1–365, including
+today). Each day costs one usage query. Amp allows 60 per hour across usage
+commands. If interrupted, rerun the same command without `--force` to reuse
+completed days. Only day boundaries, fetch time and model token counts go to
+`~/.config/tokens/amp-cache/daily/`.
+
+Tokens keeps thread detail and adds missing tokens to an `amp-daily-YYYY-MM-DD`
+session at local midnight. This is a daily adjustment, not a request timestamp.
+If a model's input and cache buckets disagree, its daily row replaces that
+model's thread detail for the day. If the account report is behind an export
+or a model name cannot be matched, the scan keeps just the thread data for
+that day. Without a daily report, older cloud threads can still be missing:
+`amp threads search` finds only the 100 most recently active threads that
+`amp threads list` may have missed.
 
 Pricing comes from a combination of
 [LiteLLM](https://github.com/BerriAI/litellm),

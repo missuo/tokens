@@ -1618,6 +1618,7 @@ fn parser_version(client: ClientId) -> u32 {
         ClientId::Raven => 1,
         // First version of the Alma SQLite usage_records + aux_usage_records parser.
         ClientId::Alma => 1,
+        ClientId::Ada => 1,
         // TRAE CLI rollouts go through the Codex parser before the
         // `trae_cli` relabel and `token_usage_record` fallback, so a Codex
         // parser bump moves this one too.
