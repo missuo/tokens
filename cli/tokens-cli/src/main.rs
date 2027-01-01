@@ -1778,7 +1778,9 @@ fn submit_parser_revision(client: &str) -> u32 {
         "devin-cloud" => 1,
         "hermes" => 2,
         "amp" => 2,
-        "antigravity" | "antigravity-cli" => 2,
+        "antigravity" => 2,
+        // Forks copy responses across CLI databases, inflating older totals (#202).
+        "antigravity-cli" => 3,
         "opencode" => 2,
         _ => 1,
     }
@@ -4720,7 +4722,7 @@ mod submit_parser_revisions {
         // missuo/tokens#64: usage moves off the thread creation day.
         assert_eq!(submit_parser_revision("amp"), 2);
         assert_eq!(submit_parser_revision("antigravity"), 2);
-        assert_eq!(submit_parser_revision("antigravity-cli"), 2);
+        assert_eq!(submit_parser_revision("antigravity-cli"), 3);
         // missuo/tokens#152: claude-agent rows yield to local Claude transcripts.
         assert_eq!(submit_parser_revision("opencode"), 2);
         assert_eq!(submit_parser_revision("devin-desktop"), 1);
