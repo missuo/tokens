@@ -490,8 +490,17 @@ enum DevinCloudSubcommand {
 enum AmpSubcommand {
     #[command(about = "Sync Amp threads from ampcode.com into local cache")]
     Sync {
-        #[arg(long, help = "Re-export every thread, not only new or changed ones")]
+        #[arg(
+            long,
+            help = "Re-export all threads and refresh cached days in the requested range"
+        )]
         force: bool,
+        #[arg(
+            long,
+            value_parser = clap::value_parser!(u16).range(1..=365),
+            help = "Reconcile the last N days of account usage, including today (default: 2)"
+        )]
+        days: Option<u16>,
         #[arg(long, help = "Output as JSON")]
         json: bool,
     },
@@ -949,8 +958,10 @@ pub enum ClientFilter {
     Vibe,
     Raven,
     Alma,
+    Ada,
     #[value(name = "new-api")]
     NewApi,
+    Zhanlu,
     Synthetic,
 }
 
@@ -1027,7 +1038,9 @@ impl ClientFilter {
             Self::Vibe => "vibe",
             Self::Raven => "raven",
             Self::Alma => "alma",
+            Self::Ada => "ada",
             Self::NewApi => "new-api",
+            Self::Zhanlu => "zhanlu",
             Self::Synthetic => "synthetic",
         }
     }
@@ -1107,7 +1120,9 @@ impl ClientFilter {
             Self::Vibe => Some(ClientId::Vibe),
             Self::Raven => Some(ClientId::Raven),
             Self::Alma => Some(ClientId::Alma),
+            Self::Ada => Some(ClientId::Ada),
             Self::NewApi => Some(ClientId::NewApi),
+            Self::Zhanlu => Some(ClientId::Zhanlu),
             Self::Synthetic => None,
         }
     }
@@ -1183,7 +1198,9 @@ impl ClientFilter {
             ClientId::Vibe => Self::Vibe,
             ClientId::Raven => Self::Raven,
             ClientId::Alma => Self::Alma,
+            ClientId::Ada => Self::Ada,
             ClientId::NewApi => Self::NewApi,
+            ClientId::Zhanlu => Self::Zhanlu,
         }
     }
 
@@ -3227,7 +3244,10 @@ fn run_submit_command(
     // the account's threads on ampcode.com on its own.
     if include_amp && amp::has_amp_cache() {
         say!("{}", t!("cli.submit.syncingAmp").bright_black());
-        let sync_result = amp::sync_amp_cache(false);
+        let sync_result = amp::sync_amp_cache(false, None);
+        if let Some(error) = &sync_result.daily_error {
+            say!("{}", tr!("top.amp.dailyFailed", error = error).yellow());
+        }
         if sync_result.synced {
             say!(
                 "{}",
@@ -3836,7 +3856,7 @@ fn run_factory_cloud_command(subcommand: FactoryCloudSubcommand) -> Result<()> {
 
 fn run_amp_command(subcommand: AmpSubcommand) -> Result<()> {
     match subcommand {
-        AmpSubcommand::Sync { force, json } => amp::run_amp_sync(force, json),
+        AmpSubcommand::Sync { force, days, json } => amp::run_amp_sync(force, days, json),
         AmpSubcommand::Status { json } => amp::run_amp_status(json),
     }
 }
@@ -4741,6 +4761,24 @@ mod client_filter_tests {
             filter.to_client_id().map(|client| client.as_str()),
             Some("new-api")
         );
+    }
+
+    #[test]
+    fn zhanlu_is_a_first_class_filter() {
+        assert!(super::default_submit_clients().contains(&"zhanlu".to_string()));
+        let filter = ClientFilter::from_filter_str("zhanlu").expect("zhanlu filter");
+        assert_eq!(filter, ClientFilter::Zhanlu);
+        assert_eq!(filter.as_filter_str(), "zhanlu");
+        assert_eq!(
+            filter.to_client_id().map(|client| client.as_str()),
+            Some("zhanlu")
+        );
+        assert_eq!(
+            ClientFilter::from_client_id(tokens_core::ClientId::Zhanlu),
+            ClientFilter::Zhanlu
+        );
+        let parsed = ClientFilter::from_str("zhanlu", true).expect("clap value");
+        assert_eq!(parsed, ClientFilter::Zhanlu);
     }
 
     #[test]

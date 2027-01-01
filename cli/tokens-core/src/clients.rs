@@ -1290,6 +1290,33 @@ define_clients!(
         headless: false,
         parse_local: true,
         submit_default: false
+    },
+    // Zhanlu (湛卢, CMHK's OpenCode fork) keeps its sessions in OpenCode's
+    // SQLite schema under its own XDG data dir: `~/.local/share/zhanlu/`
+    // holds `zhanlu.db` (latest/beta/prod channels) or `zhanlu-<channel>.db`
+    // for other channels. There is no legacy JSON store. See
+    // `sessions::zhanlu` and `OpenCodeSchemaConfig::zhanlu`.
+    Zhanlu = 67 => {
+        id: "zhanlu",
+        display: "湛卢",
+        logo: Some("https://tokens.ci/clients/client-zhanlu.png"),
+        root: PathRoot::XdgData,
+        relative: "zhanlu",
+        pattern: "zhanlu*.db",
+        headless: false,
+        parse_local: true,
+        submit_default: true
+    },
+    Ada = 68 => {
+        id: "ada",
+        display: "Ada",
+        logo: Some("https://raw.githubusercontent.com/missuo/tokens/main/.github/assets/client-ada.svg"),
+        root: PathRoot::XdgData,
+        relative: "ada/ada.db",
+        pattern: "ada.db",
+        headless: false,
+        parse_local: true,
+        submit_default: true
     }
 );
 
@@ -1376,6 +1403,27 @@ mod tests {
             ClientId::OpenCode.logo_url(),
             Some("https://tokens.ci/clients/client-opencode.png")
         );
+        assert_eq!(ClientId::Zhanlu.display_name(), "湛卢");
+        assert_eq!(
+            ClientId::Zhanlu.logo_url(),
+            Some("https://tokens.ci/clients/client-zhanlu.png")
+        );
+    }
+
+    #[test]
+    fn test_zhanlu_client_registered_as_local_session_source() {
+        let client = ClientId::from_str("zhanlu").expect("zhanlu client should be registered");
+        assert_eq!(client, ClientId::Zhanlu);
+        assert_eq!(client.display_name(), "湛卢");
+        assert_eq!(client.data().root, PathRoot::XdgData);
+        assert_eq!(client.data().relative_path, "zhanlu");
+        assert!(client.data().parse_local);
+        assert!(client.data().submit_default);
+        assert!(!client.data().headless);
+        assert_eq!(
+            client.data().resolve_path("/tmp/home"),
+            native_join(std::path::Path::new("/tmp/home"), ".local/share/zhanlu")
+        );
     }
 
     #[test]
@@ -1442,8 +1490,8 @@ mod tests {
     fn test_client_id_count() {
         // 53 upstream clients plus this fork's Craft Agent, Qoder, kwwk,
         // TRAE CLI, ARTEX, Factory Cloud, Devin Cloud, Mizar, Freehand, Vibe,
-        // Raven, Raycast Agents, Alma and New API.
-        assert_eq!(ClientId::COUNT, 67);
+        // Raven, Raycast Agents, Alma, New API, Zhanlu and Ada.
+        assert_eq!(ClientId::COUNT, 69);
     }
 
     #[test]

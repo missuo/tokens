@@ -4,9 +4,129 @@
 
 use super::utils::read_file_or_none;
 use super::UnifiedMessage;
-use crate::{provider_identity, TokenBreakdown};
+use crate::{provider_identity, BucketTimezone, TokenBreakdown};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::Path;
+
+/// Account totals, not deltas: thread files can change between scans.
+#[derive(serde::Serialize, Deserialize)]
+pub struct DailyUsage {
+    pub start: i64,
+    pub end: i64,
+    pub fetched: i64,
+    pub models: BTreeMap<String, TokenBreakdown>,
+}
+
+// `amp usage` prints display names where exports carry provider model IDs.
+fn model_id(name: &str) -> String {
+    let id = strip_org_prefix(name)
+        .to_ascii_lowercase()
+        .replace(' ', "-");
+    match id.split('-').next() {
+        Some("opus" | "sonnet" | "haiku" | "fable") => format!("claude-{}", id.replace('.', "-")),
+        _ => id,
+    }
+}
+
+pub(crate) fn reconcile_daily(
+    messages: &mut Vec<UnifiedMessage>,
+    dir: &Path,
+    zone: &BucketTimezone,
+) {
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut days = BTreeMap::new();
+    for file in files.flatten() {
+        let path = file.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let Some(day) = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<DailyUsage>(&bytes).ok())
+        else {
+            continue;
+        };
+        let key = zone.day_key(day.start);
+        if day.end > day.start
+            && zone.day_key(day.end - 1) == key
+            && zone.day_key(day.end) != key
+            && zone.day_key(day.start.saturating_sub(1)) != key
+        {
+            days.insert(key, day);
+        }
+    }
+    if days.is_empty() {
+        return;
+    }
+    let mut grouped = BTreeMap::<String, Vec<UnifiedMessage>>::new();
+    for msg in std::mem::take(messages) {
+        let key = zone.day_key(msg.timestamp);
+        if days.contains_key(&key) {
+            grouped.entry(key).or_default().push(msg);
+        } else {
+            messages.push(msg);
+        }
+    }
+    for (key, day) in days {
+        let rows = grouped.remove(&key).unwrap_or_default();
+        let mut totals = BTreeMap::<String, TokenBreakdown>::new();
+        for (name, tokens) in day.models {
+            *totals.entry(model_id(&name)).or_default() += &tokens;
+        }
+        // Don't combine different snapshots (or an unmatched display name)
+        // by adding a second copy of the same model's usage.
+        let mut exported = BTreeMap::<String, TokenBreakdown>::new();
+        for row in &rows {
+            *exported.entry(model_id(&row.model_id)).or_default() += &row.tokens;
+        }
+        if exported
+            .iter()
+            .any(|(id, t)| t.total() > totals.get(id).map_or(0, TokenBreakdown::total))
+        {
+            messages.extend(rows);
+            continue;
+        }
+        let mut replace = std::collections::HashSet::new();
+        for (id, mut tokens) in totals {
+            if let Some(t) = exported.get(&id) {
+                // Some providers report uncached input as cache writes in
+                // exports. Clamping a negative difference would overcount.
+                if t.input > tokens.input
+                    || t.output > tokens.output
+                    || t.cache_read > tokens.cache_read
+                    || t.cache_write > tokens.cache_write
+                {
+                    replace.insert(id.clone());
+                } else {
+                    tokens.input -= t.input;
+                    tokens.output -= t.output;
+                    tokens.cache_read -= t.cache_read;
+                    tokens.cache_write -= t.cache_write;
+                }
+            }
+            if tokens.total() > 0 {
+                let mut msg = UnifiedMessage::new(
+                    "amp",
+                    &id,
+                    get_provider_from_model(&id),
+                    format!("amp-daily-{key}"),
+                    day.start,
+                    tokens,
+                    0.0,
+                );
+                msg.message_count = 0;
+                messages.push(msg);
+            }
+        }
+        messages.extend(
+            rows.into_iter()
+                .filter(|m| !replace.contains(&model_id(&m.model_id))),
+        );
+    }
+}
 
 /// Amp usage event from usageLedger
 #[derive(Debug, Deserialize)]

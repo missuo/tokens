@@ -66,6 +66,8 @@ const PERIODS: ReadonlyArray<{ value: Period; label: string }> = [
   { value: "week", label: "leaderboard.period.week" },
   { value: "month", label: "leaderboard.period.month" },
   { value: "last-month", label: "leaderboard.period.lastMonth" },
+  { value: "year", label: "leaderboard.period.year" },
+  { value: "last-year", label: "leaderboard.period.lastYear" },
 ];
 
 function avatarFor(user: { username: string; avatarUrl: string | null }) {
@@ -564,9 +566,9 @@ export default function Leaderboard({
           targets stay at 40px on mobile; the desktop row tightens to 32px
           where the pointer is precise. */}
       <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
-        {/* The six periods do not fit on a narrow screen, so the row scrolls
+        {/* The periods do not fit on a narrow screen, so the row scrolls
             horizontally rather than wrapping into a ragged block. */}
-        <div className="-mx-4 overflow-x-auto px-4 pb-1 sm:mx-0 sm:overflow-visible sm:px-0 sm:pb-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="-mx-4 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0 sm:pb-0 md:overflow-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {/* Base UI's ToggleGroup is array-valued even in single-select mode. */}
           <ToggleGroup
             value={[period]}

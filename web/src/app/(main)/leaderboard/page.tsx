@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { getLeaderboardData } from "@/lib/leaderboard/getLeaderboard";
-import type { LeaderboardData, Period, SortBy } from "@/lib/leaderboard/types";
+import { VALID_PERIODS, type LeaderboardData, type Period, type SortBy } from "@/lib/leaderboard/types";
 import { hasDirectives, parseSearchDirectives } from "@/lib/leaderboard/searchDirectives";
 import { isValidDateString, parseCustomDateRange } from "@/lib/leaderboard/dateRange";
 import LeaderboardClient from "@/components/leaderboard/Leaderboard";
@@ -32,8 +32,6 @@ export async function generateMetadata(): Promise<Metadata> {
 function isMissingDatabaseUrl(error: unknown): boolean {
   return error instanceof Error && error.message === "DATABASE_URL environment variable is not set";
 }
-
-const VALID_PERIODS: Period[] = ["all", "month", "last-month", "week", "today", "yesterday", "custom"];
 
 /**
  * The board is sent whole rather than a page at a time.

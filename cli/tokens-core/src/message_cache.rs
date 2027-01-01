@@ -1224,6 +1224,11 @@ const SHARED_PARSER_FAMILIES: &[SharedParserFamily] = &[
             // including zero.
             (ClientId::MiMoCode, 2),
             (ClientId::Kilo, 0),
+            // Zhanlu (湛卢) is an OpenCode fork; it reads its SQLite store
+            // through the same `opencode_schema` driver with
+            // `OpenCodeSchemaConfig::zhanlu`. New client, nothing cached
+            // before it.
+            (ClientId::Zhanlu, 0),
         ],
     },
     SharedParserFamily {
@@ -1613,6 +1618,7 @@ fn parser_version(client: ClientId) -> u32 {
         ClientId::Raven => 1,
         // First version of the Alma SQLite usage_records + aux_usage_records parser.
         ClientId::Alma => 1,
+        ClientId::Ada => 1,
         // TRAE CLI rollouts go through the Codex parser before the
         // `trae_cli` relabel and `token_usage_record` fallback, so a Codex
         // parser bump moves this one too.
@@ -1638,6 +1644,7 @@ fn parser_version(client: ClientId) -> u32 {
         | ClientId::OpenCode
         | ClientId::MiMoCode
         | ClientId::Kilo
+        | ClientId::Zhanlu
         | ClientId::CodeBuddy
         | ClientId::WorkBuddy
         | ClientId::Codebuff
@@ -5190,6 +5197,7 @@ mod tests {
                     (ClientId::OpenCode, 2),
                     (ClientId::MiMoCode, 2),
                     (ClientId::Kilo, 0),
+                    (ClientId::Zhanlu, 0),
                 ],
             ),
             (

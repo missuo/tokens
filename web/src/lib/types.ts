@@ -71,7 +71,9 @@ export const SUPPORTED_CLIENT_TYPES = [
   "raven",
   "raycast-agents",
   "alma",
+  "ada",
   "new-api",
+  "zhanlu",
 ] as const;
 
 export type CcMirrorClientType = `cc-mirror/${string}`;

@@ -2,6 +2,7 @@
 //!
 //! Each client has its own parser that converts to a unified message format.
 
+pub mod ada;
 pub mod alma;
 pub mod amp;
 pub mod antigravity;
@@ -76,6 +77,7 @@ pub mod warp;
 pub mod workbuddy;
 pub mod zcode;
 pub mod zed;
+pub mod zhanlu;
 
 use crate::TokenBreakdown;
 

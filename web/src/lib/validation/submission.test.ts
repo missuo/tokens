@@ -6,6 +6,7 @@ import {
   validateSubmission,
 } from "./submission";
 import {
+  applyAuthoritativeClientCoverage,
   mergeClientBreakdownsWithRegressionGuard,
   type ClientBreakdownData,
 } from "../db/helpers";
@@ -82,8 +83,35 @@ test("accepts Devin Cloud as a client", () => {
   expect(validateSubmission(submissionAt("devin-cloud", 1)).valid).toBe(true);
 });
 
+test("accepts Ada as a client", () => {
+  expect(validateSubmission(submissionAt("ada", 1)).valid).toBe(true);
+});
+
+test("explicit Ada replacement can lower a day and clear a removed day after cleanup", () => {
+  const range = { start: "2026-09-30", end: "2026-10-01" };
+  const coverage = { mode: "full", ...range, missingData: "tombstone" };
+  const submission = submissionAt("ada", 1, 25);
+  const client = { client: "ada", parserRevision: 1 };
+  expect(validateSubmission({
+    ...submission,
+    clientManifest: { schemaVersion: 1, clients: [{ ...client, coverage }] },
+  }).valid).toBe(true);
+  const previous = { ada: breakdownAt(1, 250), codex: breakdownAt(4, 42) };
+  const incoming = { ada: breakdownAt(1, 125) };
+  const replacements = [{ ...client, ...range }];
+  const { mergeBase } = applyAuthoritativeClientCoverage(previous, incoming, range.end, replacements);
+  const { merged } = mergeClientBreakdownsWithRegressionGuard(mergeBase, incoming, new Set(["ada"]));
+  expect(merged.ada.tokens).toBe(125);
+  const removed = applyAuthoritativeClientCoverage(previous, {}, range.start, replacements);
+  expect(removed.mergeBase).toEqual({ codex: previous.codex });
+});
+
 test("accepts Alma as a client", () => {
   expect(validateSubmission(submissionAt("alma", 1)).valid).toBe(true);
+});
+
+test("accepts Zhanlu as a distinct client", () => {
+  expect(validateSubmission(submissionAt("zhanlu", 1)).valid).toBe(true);
 });
 
 describe("per-client parser revision caps", () => {
