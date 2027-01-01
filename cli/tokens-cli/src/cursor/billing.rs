@@ -230,10 +230,12 @@ async fn fetch_from(
                             && value
                                 .get("availability")
                                 .and_then(Value::as_str)
-                                .is_some_and(|status| !status.is_empty())
+                                .is_some_and(|status| !status.trim().is_empty())
                     })
                 {
-                    return Ok(json!({"usageEventsDisplay": []}).to_string());
+                    // Only unpinned accounts may fall back to legacy. Returning
+                    // an empty page would report a pinned sync as successful.
+                    anyhow::bail!("Cursor billing is unavailable for this account");
                 }
                 return Err(error).context("Invalid Cursor billing response");
             }
@@ -347,10 +349,35 @@ mod tests {
 
     #[tokio::test]
     async fn billing_availability_without_data_stops_after_one_request() {
-        let text = fetch_mock("200 OK", r#"{"availability":"missing_team_id"}"#)
+        let error = fetch_mock("200 OK", r#"{"availability":"missing_team_id"}"#)
             .await
-            .unwrap();
-        assert_eq!(text, json!({"usageEventsDisplay": []}).to_string());
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Cursor billing is unavailable for this account"
+        );
+    }
+
+    #[tokio::test]
+    async fn availability_after_a_page_is_not_an_idle_sync() {
+        let (listener, url) = bind().await;
+        let serve = async {
+            let (socket, _, _) = request(&listener).await;
+            respond(
+                socket,
+                "200 OK",
+                r#"{"data":[],"pagination":{"nextCursor":"p2"}}"#,
+            )
+            .await;
+            let (socket, line, _) = request(&listener).await;
+            assert!(line.contains("cursor=p2"));
+            respond(socket, "200 OK", r#"{"availability":"missing_team_id"}"#).await;
+        };
+        let (_, result) = tokio::join!(
+            serve,
+            fetch_from(&url, "fixture", Some(Timeout::from_secs(5)), None)
+        );
+        assert!(result.is_err(), "incomplete page walk returned {result:?}");
     }
 
     #[tokio::test]
