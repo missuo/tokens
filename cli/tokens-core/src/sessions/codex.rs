@@ -136,7 +136,18 @@ pub struct CodexTokenUsage {
     pub total_tokens: Option<i64>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub(crate) struct CodexTotals {
     input: i64,
     output: i64,
@@ -289,6 +300,11 @@ pub(crate) struct CodexParseState {
     pub forked_child_waiting_for_turn_context: bool,
     pub forked_child_inherited_baseline: Option<CodexTotals>,
     pub forked_child_inherited_reported_total: Option<i64>,
+    // Keep evidence, not a decision about which other files exist. An exact
+    // cache hit must still react to an ancestor being restored or removed.
+    pub inherited: Vec<InheritedUsage>,
+    pub inherited_model: Option<String>,
+    pub inherited_provider: Option<String>,
     /// Set when a human `user_message` event is seen; consumed by the next
     /// token_count-derived message to mark it as a turn start. `#[serde(default)]`
     /// keeps a pending turn alive across incremental re-parses of appended chunks.
@@ -672,11 +688,16 @@ fn parse_codex_reader<R: BufRead>(
                                     // skipping while that copied upstream
                                     // transcript is active.
                                     state.forked_child_replay_session_id = Some(id.clone());
+                                    state.inherited_provider = payload.model_provider.clone();
                                 }
                             }
                         }
+                        if let Some(model) = event_model {
+                            state.inherited_model = Some(model);
+                        }
                         if is_token_count {
                             if let Some(info) = payload.info.as_ref() {
+                                state.remember_inherited_usage(info, entry.timestamp.as_deref());
                                 remember_forked_child_inherited_baseline(&mut state, info);
                             }
                         }
@@ -908,6 +929,7 @@ fn parse_codex_reader<R: BufRead>(
                         info.total_token_usage.as_ref(),
                         total_usage,
                     ) {
+                        state.remember_inherited_usage(&info, entry.timestamp.as_deref());
                         continue;
                     }
                     state.forked_child_inherited_baseline = None;
@@ -1035,17 +1057,24 @@ fn parse_codex_reader<R: BufRead>(
                         state.pending_turn_start = false;
                     }
                     if parsed_timestamp.is_some() || total_usage.is_some() {
-                        // Fork/subagent children replay the same upstream
-                        // token_count history into many sibling files. Those
-                        // replays carry identical cumulative totals but a
-                        // distinct per-file session id, so a session-scoped key
-                        // never collapses them and the totals get counted once
-                        // per sibling. Scope the key to the fork parent instead
-                        // so sibling replays share one key. Unrelated sessions
-                        // keep their own id and never merge.
+                        // Distinct live turns can reach identical totals. For
+                        // legacy logs without ordered turn IDs, keep the parent
+                        // scope so copied snapshots still deduplicate.
+                        let live_turn = state
+                            .current_turn_id
+                            .as_deref()
+                            .and_then(uuid_v7_timestamp_ms)
+                            .zip(
+                                state
+                                    .forked_child_session_id
+                                    .as_deref()
+                                    .and_then(uuid_v7_timestamp_ms),
+                            )
+                            .is_some_and(|(turn, child)| turn >= child);
                         let dedup_scope_id = state
                             .session_forked_from_id
                             .as_deref()
+                            .filter(|_| !live_turn)
                             .or(state.session_id_from_meta.as_deref())
                             .unwrap_or(session_id);
                         set_codex_dedup_key(
@@ -1228,9 +1257,18 @@ fn forked_from_id_from_source(source: Option<&Value>) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
+fn turn_predates_thread(turn_id: Option<&str>, thread_id: Option<&str>) -> bool {
+    turn_id
+        .and_then(uuid_v7_timestamp_ms)
+        .zip(thread_id.and_then(uuid_v7_timestamp_ms))
+        .is_some_and(|(turn, thread)| turn < thread)
+}
+
 fn forked_child_turn_starts_own_session(state: &CodexParseState, turn_id: Option<&str>) -> bool {
     if state.forked_child_replay_session_id.is_none() {
-        return true;
+        // A copied turn can predate the child even without an embedded
+        // session_meta. Keep the legacy fallback for unordered ids.
+        return !turn_predates_thread(turn_id, state.forked_child_session_id.as_deref());
     }
 
     let Some(child_session_id) = state.forked_child_session_id.as_deref() else {
@@ -1537,6 +1575,135 @@ fn parse_codex_archive(
 
 fn reported_total_tokens(usage: &CodexTokenUsage) -> Option<i64> {
     usage.total_tokens.filter(|total| *total >= 0)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct InheritedUsage {
+    total: CodexTotals,
+    last: CodexTotals,
+    timestamp: i64,
+    ancestor: Option<String>,
+    model: Option<String>,
+    follows_previous: bool,
+}
+
+impl CodexParseState {
+    fn remember_inherited_usage(&mut self, info: &CodexInfo, timestamp: Option<&str>) {
+        // Neither a cumulative snapshot alone nor a child's mtime is
+        // evidence of a billable increment on a particular date.
+        let (Some(total), Some(last), Some(timestamp)) = (
+            info.total_token_usage.as_ref(),
+            info.last_token_usage.as_ref(),
+            parse_codex_entry_timestamp(timestamp),
+        ) else {
+            return;
+        };
+        let total = CodexTotals::from_usage(total);
+        let last = CodexTotals::from_usage(last);
+        if last.input == 0 && last.output == 0 || !last.is_within(total) {
+            return;
+        }
+        // A summary snapshot can precede the actual replay sequence. Prefer
+        // the increment corroborated by adjacent counters at the same total.
+        let follows_previous = self
+            .inherited
+            .last()
+            .is_some_and(|prev| total.delta_from(prev.total) == Some(last));
+        // When the middle generation is also absent, an embedded ancestor
+        // can still identify its prefix. Its metadata may remain active into
+        // the parent's own turns, so require a turn predating the parent.
+        let ancestor = self
+            .forked_child_replay_session_id
+            .as_ref()
+            .filter(|id| {
+                Some(*id) != self.session_forked_from_id.as_ref()
+                    && turn_predates_thread(
+                        self.current_turn_id.as_deref(),
+                        self.session_forked_from_id.as_deref(),
+                    )
+            })
+            .cloned();
+        self.inherited.push(InheritedUsage {
+            total,
+            last,
+            timestamp,
+            ancestor,
+            follows_previous,
+            model: self
+                .inherited_model
+                .clone()
+                .or_else(|| self.current_model.clone()),
+        });
+    }
+}
+
+/// Only the first surviving generation below a missing rollout supplies its
+/// history. In P -> A -> B, A covers P and B cannot contribute P or A again.
+/// Reconcile before date filtering: a restored original wins on its own dates.
+pub(crate) fn recover_orphan_usage<'a>(
+    sources: impl Iterator<Item = (&'a Path, &'a CodexParseState)> + Clone,
+) -> Vec<UnifiedMessage> {
+    let present: std::collections::HashSet<_> = sources
+        .clone()
+        .filter_map(|(path, state)| {
+            state
+                .session_id_from_meta
+                .clone()
+                .or_else(|| thread_id_from_rollout_path(path))
+        })
+        .collect();
+    let mut copies = std::collections::BTreeMap::new();
+    for (_, state) in sources {
+        let Some(parent) = state.session_forked_from_id.as_deref() else {
+            continue;
+        };
+        if present.contains(parent) || state.session_owned_by_openclaw {
+            continue;
+        }
+        for row in &state.inherited {
+            let owner = row.ancestor.as_deref().unwrap_or(parent);
+            if present.contains(owner) {
+                continue;
+            }
+            // Child-local timestamps and model labels are not identities.
+            // Use the earliest surviving event timestamp, not an inferred
+            // ancestor date. Break ties independently of scan order.
+            let rank = (
+                !row.follows_previous,
+                row.timestamp,
+                &state.session_id_from_meta,
+            );
+            let copy = copies
+                .entry((owner, row.total))
+                .or_insert((rank, row, state));
+            if rank < copy.0 {
+                *copy = (rank, row, state);
+            }
+        }
+    }
+    copies
+        .into_iter()
+        .map(|((parent, total), (_, row, state))| {
+            let model = row.model.as_deref().unwrap_or("unknown");
+            let provider = state
+                .inherited_provider
+                .as_deref()
+                .or_else(|| inferred_provider_from_model(model))
+                .unwrap_or("openai");
+            let mut message = UnifiedMessage::new_with_agent(
+                "codex",
+                model,
+                provider,
+                parent,
+                row.timestamp,
+                row.last.into_tokens(),
+                0.0,
+                None,
+            );
+            set_codex_dedup_key(&mut message, model, parent, Some(total));
+            message
+        })
+        .collect()
 }
 
 fn remember_forked_child_inherited_baseline(state: &mut CodexParseState, info: &CodexInfo) {

@@ -1346,7 +1346,8 @@ fn parser_version(client: ClientId) -> u32 {
         // junhoyeo/tokscale#1423).
         // v14->v15: the cumulative-total dedup key drops the provider, so a copy with a rewritten provider dedups.
         // v16: keep routed response IDs in the per-rollout incremental state.
-        ClientId::Codex => 16,
+        // v17: retain inherited fork snapshots for scan-time orphan recovery.
+        ClientId::Codex => 17,
         // v4->v5: jcode's assistant-message timestamp is now back-calculated
         // to the turn start (timestamp - tool_duration_ms) instead of using
         // the recorded (end-anchored) timestamp directly. Follow-up to #890.
@@ -3989,7 +3990,7 @@ mod tests {
         // compaction usage, and v12->v13 decodes `.jsonl.zst` rollouts.
         // Each bump is what stops an existing cache from replaying the old
         // rows, so it has to be asserted rather than assumed.
-        assert_eq!(parser_version(ClientId::Codex), 16);
+        assert_eq!(parser_version(ClientId::Codex), 17);
         assert_eq!(parser_version(ClientId::Claude), 2);
     }
 
